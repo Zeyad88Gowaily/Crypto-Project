@@ -1,32 +1,52 @@
 # Secure Communication Suite
 
-CSE461 Cryptography and Security, Fall 2026. A Python secure chat over TCP (loopback) built from a queue pipeline of worker threads.
+CSE461 Cryptography and Security, Fall 2026. A Python multi-client secure chat and file-transfer system over TCP (loopback) with a 7-state handshake state machine, queue-based worker pipelines, CLI, and live interactive web simulator.
 
-**Status:** Phase 1 (design). The code is a skeleton: every function raises `NotImplementedError` and has a `TODO`.
+**Status:** Networking & System Integration layer complete (running on temporary crypto stubs in `stubs.py` with 13 passing unit/integration tests; ready for teammates' crypto modules via `# INTEGRATION:` hooks).
 
 ## Modules
 
-| File | Purpose |
-| --- | --- |
-| `block_cipher.py` | AES-EAX / DES encryption, `EncryptionWorker` |
-| `public_key.py` | RSA / ECC, key wrapping, signatures |
-| `hashing.py` | SHA-256 / MD5, HMAC |
-| `key_management.py` | Key store, session keys, key derivation |
-| `auth.py` | Password and certificate login |
-| `secure_chat.py` | TCP server and client |
-| `pipeline.py` | Send and receive worker pipelines |
-| `main.py` | CLI menu and `--demo` |
-| `config.py` | Algorithm selection and defaults |
+| File | Purpose | Status |
+| --- | --- | --- |
+| `framing.py` | Length-prefixed binary TCP framing (`[4B len][1B type][4B seq][payload]`) | Done |
+| `fsm.py` | 7-state OOP State Pattern handshake & replay-protection FSM | Done |
+| `secure_chat.py` | Multi-client TCP `ChatServer` & `ChatClient` (handshake, encrypted chat & chunked file transfer) | Done |
+| `pipeline.py` | Threaded `SendPipeline` (`hash -> encrypt -> sign`) & `ReceivePipeline` (`verify -> decrypt -> check hash`) | Done |
+| `main.py` | Interactive CLI menu and `--demo` walkthrough | Done |
+| `web_ui.py` | Live reactive browser simulator (FSM animation, key-exchange relay, real file upload, attack lab, Wireshark view) | Done |
+| `stubs.py` | Temporary stand-ins for AES, RSA, Hashing, Auth, and Key Management | Temporary (swap on integration) |
+| `block_cipher.py` | AES-EAX / DES encryption, `EncryptionWorker` | Teammate module (skeleton) |
+| `public_key.py` | RSA / ECC, key wrapping, signatures | Teammate module (skeleton) |
+| `hashing.py` | SHA-256 / MD5, HMAC | Teammate module (skeleton) |
+| `key_management.py` | Key store, session keys, key derivation | Teammate module (skeleton) |
+| `auth.py` | Password and certificate login | Teammate module (skeleton) |
+| `config.py` | Algorithm selection, defaults, and weak-crypto guard (`FR16`) | Skeleton |
 
-## Setup
+## Setup & Run
 
 ```powershell
 pip install -r secure_suite/requirements.txt
-python -m unittest discover -s secure_suite/tests -t .
+
+# Run all 13 unit & integration tests
+python -m unittest discover -s secure_suite/tests -t . -v
+
+# Run the 1-command automatic CLI demo
+python -m secure_suite.main --demo
+
+# Run the interactive CLI menu
+python -m secure_suite.main
+
+# Launch the live reactive Web Simulator (opens http://127.0.0.1:8080)
+python -m secure_suite.web_ui
 ```
 
-Defaults are AES-EAX, RSA-2048, SHA-256 and password auth. DES and MD5 are broken and only available behind an explicit flag.
+Defaults are AES-EAX, RSA-2048, SHA-256, and password auth (5-attempt lockout). DES and MD5 are broken and only available behind an explicit `allow_weak=True` flag.
 
-## Docs
+## Team Integration Notes
 
-Plan, SRS and design: `Secure Communication Suite Phase 1 Design and Planning.md`.
+Search for `# INTEGRATION:` across `secure_suite/secure_chat.py`, `secure_suite/pipeline.py`, `secure_suite/main.py`, and `secure_suite/web_ui.py` to see every exact hook where `stubs` swaps to the real `block_cipher`, `public_key`, `hashing`, `auth`, and `key_management` modules.
+
+## Docs & Diagrams
+
+- Handshake & Session FSM (editable in Excalidraw): `handshake_fsm.excalidraw`
+- Plan, SRS and design: `Secure Communication Suite Phase 1 Design and Planning.md`

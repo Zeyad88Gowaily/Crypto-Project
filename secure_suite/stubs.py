@@ -171,6 +171,16 @@ def register(username: str, password: str) -> None:
     _FAILED_ATTEMPTS[username] = 0
 
 
+def failed_attempts(username: str) -> int:
+    """Return the current number of consecutive failed login attempts for username."""
+    return _FAILED_ATTEMPTS.get(username, 0)
+
+
+def is_locked_out(username: str) -> bool:
+    """Return True if username has reached MAX_FAILED_LOGINS."""
+    return _FAILED_ATTEMPTS.get(username, 0) >= MAX_FAILED_LOGINS
+
+
 def login(username: str, password: str) -> bool:
     """Constant-time password check with 5-attempt lockout."""
     if _FAILED_ATTEMPTS.get(username, 0) >= MAX_FAILED_LOGINS:
