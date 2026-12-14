@@ -7,8 +7,6 @@ from Crypto.Cipher import PKCS1_OAEP
 from Crypto.Signature import pss
 from Crypto.PublicKey import RSA
 
-from . import hashing
-
 
 _RSA_BITS = 2048
 _PUBLIC_EXPONENT = 65537
@@ -22,13 +20,13 @@ class _ProjectSHA256Hash:
     digest_size = 32
 
     def __init__(self, data: bytes = b""):
-        self._data = bytearray(data)
+        self._hash = _new_sha256(data)
 
     def update(self, data: bytes) -> None:
-        self._data.extend(data)
+        self._hash.update(data)
 
     def digest(self) -> bytes:
-        return hashing.digest(bytes(self._data), algo="SHA-256")
+        return self._hash.digest()
 
     def new(self, data: bytes | None = None) -> "_ProjectSHA256Hash":
         return _ProjectSHA256Hash(b"" if data is None else data)
@@ -40,6 +38,12 @@ class _ProjectSHA256:
     @staticmethod
     def new(data: bytes | None = None) -> _ProjectSHA256Hash:
         return _ProjectSHA256Hash(b"" if data is None else data)
+
+
+def _new_sha256(data: bytes = b""):
+    from .sha256 import SHA256
+
+    return SHA256(data)
 
 
 def _is_probable_prime(candidate: int, rounds: int = _MILLER_RABIN_ROUNDS) -> bool:

@@ -17,10 +17,21 @@ from secure_suite.public_key import (
 )
 
 
-def _test_sha256(data: bytes, algo: str = "SHA-256") -> bytes:
-    if algo != "SHA-256":
-        raise ValueError(f"Unexpected test hash algorithm: {algo}")
-    return hashlib.sha256(data).digest()
+class _TestHash:
+    digest_size = 32
+
+    def __init__(self, data: bytes = b""):
+        self._hash = hashlib.sha256(data)
+
+    def update(self, data: bytes) -> None:
+        self._hash.update(data)
+
+    def digest(self) -> bytes:
+        return self._hash.digest()
+
+
+def _new_test_hash(data: bytes = b"") -> _TestHash:
+    return _TestHash(data)
 
 
 class TestPublicKey(unittest.TestCase):
@@ -51,7 +62,9 @@ class TestPublicKey(unittest.TestCase):
     def test_wrap_and_unwrap_session_key(self):
         session_key = bytes(range(32))
 
-        with patch("secure_suite.hashing.digest", side_effect=_test_sha256):
+        with patch(
+            "secure_suite.public_key._new_sha256", side_effect=_new_test_hash
+        ):
             wrapped = wrap_key(self.public_key, session_key)
             unwrapped = unwrap_key(self.private_key, wrapped)
 
@@ -60,7 +73,9 @@ class TestPublicKey(unittest.TestCase):
 
     def test_sign_and_verify_message(self):
         message = b"RSA-PSS signs this message."
-        with patch("secure_suite.hashing.digest", side_effect=_test_sha256):
+        with patch(
+            "secure_suite.public_key._new_sha256", side_effect=_new_test_hash
+        ):
             signature = sign(self.private_key, message)
             valid_signature = verify(self.public_key, message, signature)
             changed_message = verify(
