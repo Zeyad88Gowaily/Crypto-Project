@@ -18,9 +18,13 @@ CSE461 Cryptography and Security, Fall 2026. A Python multi-client secure chat a
 | `block_cipher.py` | AES-EAX / DES encryption, `EncryptionWorker` | Teammate module (skeleton) |
 | `public_key.py` | RSA / ECC, key wrapping, signatures | Teammate module (skeleton) |
 | `hashing.py` | SHA-256 / MD5, HMAC | Teammate module (skeleton) |
-| `key_management.py` | Key store, session keys, key derivation | Teammate module (skeleton) |
+| `key_management.py` | PBKDF2-protected AES-EAX private-key vault, CSPRNG session keys, HMAC helpers, HKDF derivation, expiring and rotatable session keys | Implemented (chat still uses stubs) |
 | `auth.py` | Password and certificate login | Teammate module (skeleton) |
 | `config.py` | Algorithm selection, defaults, and weak-crypto guard (`FR16`) | Skeleton |
+
+`KeyStore` expires session keys after one hour by default; callers can configure the store-wide TTL or pass a TTL when adding or rotating a key. Rotation requires an active session and replaces the old in-memory key. The chat application still uses the temporary crypto stubs, so this key store must be wired into the real-crypto integration before it governs chat sessions.
+
+`KeyStore` accepts injectable `cipher` and `hashing` interfaces, defaulting to `stubs` until the real modules are integrated. The AES-EAX stub uses PyCryptodome so vault data is actually encrypted; it does not use the older plaintext-preserving network simulation. AES-EAX authenticates vault records itself, while `generate_hmac()` and `verify_hmac()` provide standalone HMAC helpers.
 
 ## Setup & Run
 

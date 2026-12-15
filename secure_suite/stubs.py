@@ -37,6 +37,11 @@ def hmac_tag(key: bytes, data: bytes) -> bytes:
     return hmac.new(key, data, hashlib.sha256).digest()
 
 
+def pbkdf2_key(password: bytes, salt: bytes, key_length: int = 32, iterations: int = 600_000) -> bytes:
+    """Stub PBKDF2-HMAC-SHA-256 using stdlib hashlib."""
+    return hashlib.pbkdf2_hmac("sha256", bytes(password), bytes(salt), iterations, dklen=key_length)
+
+
 def verify_digest(data: bytes, expected: bytes, algo: str = "SHA-256") -> bool:
     """Constant-time digest comparison."""
     return hmac.compare_digest(digest(data, algo), expected)
