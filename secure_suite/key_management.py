@@ -9,9 +9,6 @@ import threading
 import time
 from dataclasses import dataclass
 
-from Crypto.Hash import SHA256
-from Crypto.Protocol.KDF import HKDF, scrypt
-
 from . import stubs
 
 _PBKDF2_KDF = "PBKDF2-HMAC-SHA256"
@@ -63,25 +60,21 @@ class KeyStore:
             for name, record in vault["keys"].items():
                 if not isinstance(name, str) or not isinstance(record, dict):
                     raise ValueError
-                required = ("salt", "nonce", "tag", "ciphertext")
+                required = ("salt", "blob")
                 if any(field not in record for field in required):
                     raise ValueError
                 for field in required:
                     if not isinstance(record[field], str):
                         raise ValueError
                     bytes.fromhex(record[field])
-                if "kdf" not in record:
-                    if "iterations" in record:
-                        raise ValueError
-                elif record["kdf"] == _PBKDF2_KDF:
-                    iterations = record.get("iterations")
-                    if (
-                        isinstance(iterations, bool)
-                        or not isinstance(iterations, int)
-                        or not _PBKDF2_ITERATIONS <= iterations <= _MAX_PBKDF2_ITERATIONS
-                    ):
-                        raise ValueError
-                else:
+                if record.get("kdf") != _PBKDF2_KDF:
+                    raise ValueError
+                iterations = record.get("iterations")
+                if (
+                    isinstance(iterations, bool)
+                    or not isinstance(iterations, int)
+                    or not _PBKDF2_ITERATIONS <= iterations <= _MAX_PBKDF2_ITERATIONS
+                ):
                     raise ValueError
             self._private_keys = vault["keys"]
         except (json.JSONDecodeError, ValueError, TypeError, OSError) as exc:
@@ -115,8 +108,6 @@ class KeyStore:
         password_bytes = password.encode("utf-8")
         if kdf == _PBKDF2_KDF:
             return self.hashing.pbkdf2_key(password_bytes, salt, 32, iterations)
-        if kdf == "scrypt":
-            return scrypt(password_bytes, salt, 32, N=2**14, r=8, p=1)
         raise ValueError(f"Unsupported password KDF: {kdf}")
 
     def save_private_key(self, name: str, key_bytes: bytes, password: str) -> None:
@@ -142,12 +133,8 @@ class KeyStore:
             cipher="AES-EAX",
         )
         if not isinstance(blob, bytes) or len(blob) < 32:
-            raise ValueError("AES-EAX provider returned a malformed ciphertext")
-        record.update({
-            "nonce": blob[:16].hex(),
-            "tag": blob[-16:].hex(),
-            "ciphertext": blob[16:-16].hex(),
-        })
+            raise ValueError("Cipher provider returned a malformed ciphertext")
+        record["blob"] = blob.hex()
 
         with self._lock:
             self._private_keys[name] = record
@@ -162,27 +149,22 @@ class KeyStore:
             raise KeyError(f"Unknown private key: {name}")
         try:
             salt_hex = record["salt"]
-            nonce_hex = record["nonce"]
-            tag_hex = record["tag"]
-            ciphertext_hex = record["ciphertext"]
-            kdf = record.get("kdf", "scrypt")
-            iterations = record.get("iterations", _PBKDF2_ITERATIONS)
-            if any(not isinstance(value, str) for value in (salt_hex, nonce_hex, tag_hex, ciphertext_hex, kdf)):
+            blob_hex = record["blob"]
+            kdf = record["kdf"]
+            iterations = record["iterations"]
+            if any(not isinstance(value, str) for value in (salt_hex, blob_hex, kdf)):
                 raise ValueError("Invalid key vault")
             if isinstance(iterations, bool) or not isinstance(iterations, int):
                 raise ValueError("Invalid key vault")
             salt = bytes.fromhex(salt_hex)
-            nonce = bytes.fromhex(nonce_hex)
-            tag = bytes.fromhex(tag_hex)
-            ciphertext = bytes.fromhex(ciphertext_hex)
+            blob = bytes.fromhex(blob_hex)
             encryption_key = self._derive_password_key(
                 password,
                 salt,
                 kdf,
                 iterations,
             )
-            blob = nonce + ciphertext + tag
-            aad = self._private_key_aad(name, record) if "kdf" in record else b""
+            aad = self._private_key_aad(name, record)
             return self.cipher.decrypt(
                 encryption_key,
                 blob,
@@ -326,7 +308,13 @@ def verify_hmac(key: bytes, data: bytes, expected: bytes, hashing=stubs) -> bool
     return hmac.compare_digest(actual, bytes(expected))
 
 
-def derive_keys(secret: bytes, client_nonce: bytes, server_nonce: bytes) -> tuple[bytes, bytes]:
+def derive_keys(
+    secret: bytes,
+    client_nonce: bytes,
+    server_nonce: bytes,
+    hashing=stubs,
+) -> tuple[bytes, bytes]:
+    """Derive distinct 32-byte (enc_key, mac_key) using RFC 5869 HKDF-SHA-256."""
     parts = (secret, client_nonce, server_nonce)
     if any(not isinstance(part, (bytes, bytearray, memoryview)) for part in parts):
         raise TypeError("secret and nonces must be bytes-like")
@@ -334,11 +322,10 @@ def derive_keys(secret: bytes, client_nonce: bytes, server_nonce: bytes) -> tupl
     secret_bytes, client_nonce_bytes, server_nonce_bytes = (bytes(part) for part in parts)
     if not secret_bytes:
         raise ValueError("secret must not be empty")
-    material = HKDF(
-        secret_bytes,
-        64,
-        salt=client_nonce_bytes + server_nonce_bytes,
-        hashmod=SHA256,
-        context=b"Secure Communication Suite session keys",
-    )
-    return material[:32], material[32:]
+
+    salt = (client_nonce_bytes + server_nonce_bytes) or (b"\x00" * 32)
+    prk = hashing.hmac_tag(salt, secret_bytes)
+    info = b"Secure Communication Suite session keys"
+    t1 = hashing.hmac_tag(prk, info + b"\x01")
+    t2 = hashing.hmac_tag(prk, t1 + info + b"\x02")
+    return t1, t2

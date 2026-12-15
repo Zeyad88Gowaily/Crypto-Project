@@ -82,9 +82,9 @@ class TestKeyManagement(unittest.TestCase):
 
             with open(path, "r", encoding="utf-8") as handle:
                 vault = json.load(handle)
-            ciphertext = bytearray.fromhex(vault["keys"]["rsa"]["ciphertext"])
-            ciphertext[0] ^= 1
-            vault["keys"]["rsa"]["ciphertext"] = ciphertext.hex()
+            blob = bytearray.fromhex(vault["keys"]["rsa"]["blob"])
+            blob[20] ^= 1
+            vault["keys"]["rsa"]["blob"] = blob.hex()
             with open(path, "w", encoding="utf-8") as handle:
                 json.dump(vault, handle)
 
