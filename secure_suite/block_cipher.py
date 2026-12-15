@@ -8,13 +8,22 @@ import hmac
 import secrets
 import threading
 
-# INTEGRATION: Swap `stubs.hmac_tag` for `hashing.hmac_tag` once hashing module is merged
-from . import stubs
+from . import hashing
 from .aes_core import AESBlockCipher, BLOCK_SIZE, KEY_SIZE
 from .aes_modes import NONCE_SIZE, aes_decrypt, aes_encrypt
 
 TAG_SIZE = 32  # HMAC-SHA-256 tag length in bytes
 SUPPORTED_AES_MODES = ("AES-CTR", "AES-EAX")
+
+
+def _derive_subkeys(key):
+    """Derive distinct 32-byte encryption and MAC subkeys from a 32-byte key."""
+    if not isinstance(key, (bytes, bytearray)):
+        raise TypeError(f"AES-256 key must be bytes or bytearray, got {type(key).__name__}.")
+    if len(key) != KEY_SIZE:
+        raise ValueError(f"AES-256 key must be {KEY_SIZE} bytes, got {len(key)}.")
+    raw_key = bytes(key)
+    return hashing.hmac_tag(raw_key, b"enc"), hashing.hmac_tag(raw_key, b"mac")
 
 
 def encrypt(key, data, aad=b"", cipher="AES-EAX"):
@@ -28,9 +37,9 @@ def encrypt(key, data, aad=b"", cipher="AES-EAX"):
     if not isinstance(aad, (bytes, bytearray)):
         raise TypeError(f"AAD must be bytes or bytearray, got {type(aad).__name__}.")
 
-    nonce, ciphertext = aes_encrypt(key, data)
-    # INTEGRATION: stubs.hmac_tag -> hashing.hmac_tag
-    tag = stubs.hmac_tag(bytes(key), bytes(aad) + nonce + ciphertext)
+    k_enc, k_mac = _derive_subkeys(key)
+    nonce, ciphertext = aes_encrypt(k_enc, data)
+    tag = hashing.hmac_tag(k_mac, bytes(aad) + nonce + ciphertext)
     return nonce + ciphertext + tag
 
 
@@ -48,18 +57,18 @@ def decrypt(key, blob, aad=b"", cipher="AES-EAX"):
     if len(blob) < NONCE_SIZE + TAG_SIZE:
         raise ValueError("Ciphertext blob too short.")
 
+    k_enc, k_mac = _derive_subkeys(key)
     raw = bytes(blob)
     nonce = raw[:NONCE_SIZE]
     ciphertext = raw[NONCE_SIZE:-TAG_SIZE]
     tag = raw[-TAG_SIZE:]
 
     # Verify MAC tag BEFORE decrypting (Encrypt-then-MAC)
-    # INTEGRATION: stubs.hmac_tag -> hashing.hmac_tag
-    expected_tag = stubs.hmac_tag(bytes(key), bytes(aad) + nonce + ciphertext)
+    expected_tag = hashing.hmac_tag(k_mac, bytes(aad) + nonce + ciphertext)
     if not hmac.compare_digest(tag, expected_tag):
         raise ValueError("Authentication failed: invalid tag, key, or AAD")
 
-    return aes_decrypt(key, nonce, ciphertext)
+    return aes_decrypt(k_enc, nonce, ciphertext)
 
 
 class EncryptionWorker(threading.Thread):

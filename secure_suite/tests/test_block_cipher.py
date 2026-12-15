@@ -5,7 +5,7 @@ import secrets
 import types
 import unittest
 
-from secure_suite import block_cipher, stubs
+from secure_suite import block_cipher, hashing, stubs
 from secure_suite.aes_core import AESBlockCipher
 from secure_suite.aes_modes import _ctr_crypt, aes_decrypt, aes_encrypt
 from secure_suite.block_cipher import EncryptionWorker, decrypt, encrypt
@@ -172,8 +172,8 @@ class TestBlockCipherWrapperAndWorker(unittest.TestCase):
 
     def test_pipeline_integration_with_real_block_cipher(self):
         hybrid_crypto = types.SimpleNamespace(
-            digest=stubs.digest,
-            verify_digest=stubs.verify_digest,
+            digest=hashing.digest,
+            verify_digest=hashing.verify_digest,
             sign=stubs.sign,
             verify=stubs.verify,
             encrypt=block_cipher.encrypt,
