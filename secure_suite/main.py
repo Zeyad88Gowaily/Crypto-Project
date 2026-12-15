@@ -8,8 +8,7 @@ import tempfile
 import threading
 import time
 
-# INTEGRATION: Swap `stubs` for real crypto modules once integrated
-from . import stubs
+from . import crypto_provider as crypto
 from .secure_chat import ChatClient, ChatServer
 
 
@@ -87,16 +86,15 @@ def _client_chat_loop(client: ChatClient) -> None:
 def run_demo() -> None:
     """Run the whole flow (register, login, handshake, chat, file) in one command."""
     print("=== Secure Communication Suite Demo ===")
-    stubs.reset_auth_store()
+    crypto.reset_auth_store()
 
     # 1. Register users
-    # INTEGRATION: stubs.register -> auth.register
-    stubs.register("alice", "alice_pass")
-    stubs.register("bob", "bob_pass")
+    crypto.register("alice", "alice_pass")
+    crypto.register("bob", "bob_pass")
     print("[1/6] Registered users: alice, bob")
 
     # 2. Start TCP server
-    server = ChatServer(host="127.0.0.1", port=0, crypto=stubs)
+    server = ChatServer(host="127.0.0.1", port=0, crypto=crypto)
     server_thread = threading.Thread(target=server.start, daemon=True)
     server_thread.start()
     port = _wait_for_port(server)
@@ -110,8 +108,8 @@ def run_demo() -> None:
         with open(demo_file, "wb") as f:
             f.write(b"Top secret encrypted file payload!\n")
 
-        alice = ChatClient("127.0.0.1", port, server.fingerprint, crypto=stubs)
-        bob = ChatClient("127.0.0.1", port, server.fingerprint, crypto=stubs, download_dir=download_dir)
+        alice = ChatClient("127.0.0.1", port, server.fingerprint, crypto=crypto)
+        bob = ChatClient("127.0.0.1", port, server.fingerprint, crypto=crypto, download_dir=download_dir)
 
         try:
             # 3. Handshake & login
@@ -159,9 +157,11 @@ def run_menu() -> None:
         if choice == "1":
             username = input("Username: ").strip()
             password = input("Password: ").strip()
-            # INTEGRATION: stubs.register -> auth.register
-            stubs.register(username, password)
-            print(f"Registered '{username}'.")
+            try:
+                crypto.register(username, password)
+                print(f"Registered '{username}'.")
+            except ValueError as err:
+                print(f"Registration failed: {err}")
 
         elif choice == "2":
             if server is not None:
@@ -169,7 +169,7 @@ def run_menu() -> None:
                 continue
             host = input("Host [127.0.0.1]: ").strip() or "127.0.0.1"
             port_str = input("Port [9000]: ").strip() or "9000"
-            server = ChatServer(host=host, port=int(port_str), crypto=stubs)
+            server = ChatServer(host=host, port=int(port_str), crypto=crypto)
             server_thread = threading.Thread(target=server.start, daemon=True)
             server_thread.start()
             bound_port = _wait_for_port(server)
@@ -187,7 +187,7 @@ def run_menu() -> None:
             username = input("Username: ").strip()
             password = input("Password: ").strip()
 
-            client = ChatClient(host, port, bytes.fromhex(fp_hex), crypto=stubs)
+            client = ChatClient(host, port, bytes.fromhex(fp_hex), crypto=crypto)
             if client.connect(username, password):
                 _client_chat_loop(client)
             else:

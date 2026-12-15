@@ -4,8 +4,9 @@ Defaults are the secure ones. DES and MD5 require an explicit opt-in flag.
 """
 
 from dataclasses import dataclass
+import warnings
 
-SYMMETRIC_CIPHERS = ("AES-EAX", "DES")
+SYMMETRIC_CIPHERS = ("AES-EAX", "AES-CTR", "DES")
 PUBLIC_KEY_KINDS = ("RSA", "ECC")
 HASH_ALGORITHMS = ("SHA-256", "MD5")
 AUTH_MODES = ("password", "certificate")
@@ -26,13 +27,31 @@ class SuiteConfig:
     allow_weak: bool = False  # must be True to use DES or MD5
 
 
-def validate(config: SuiteConfig) -> None:
-    """Raise ValueError for unsupported choices; warn if DES or MD5 selected."""
-    # TODO: check cipher/hash/auth choices; require allow_weak for DES/MD5
-    raise NotImplementedError
-
-
 def warn_if_weak(config: SuiteConfig) -> None:
     """Show the DES/MD5 warning (FR16)."""
-    # TODO: print warning when DES or MD5 is selected
-    raise NotImplementedError
+    weak = []
+    if config.cipher == "DES":
+        weak.append("DES (56-bit broken block cipher)")
+    if config.hash_algo == "MD5":
+        weak.append("MD5 (broken hash with practical collisions)")
+    if weak:
+        msg = f"WARNING: Weak/broken cryptography selected: {', '.join(weak)}."
+        warnings.warn(msg, UserWarning, stacklevel=2)
+        print(msg)
+
+
+def validate(config: SuiteConfig) -> None:
+    """Raise ValueError for unsupported choices; warn if DES or MD5 selected."""
+    if config.cipher not in SYMMETRIC_CIPHERS:
+        raise ValueError(f"Unsupported symmetric cipher: {config.cipher}")
+    if config.public_key not in PUBLIC_KEY_KINDS:
+        raise ValueError(f"Unsupported public key kind: {config.public_key}")
+    if config.hash_algo not in HASH_ALGORITHMS:
+        raise ValueError(f"Unsupported hash algorithm: {config.hash_algo}")
+    if config.auth_mode not in AUTH_MODES:
+        raise ValueError(f"Unsupported auth mode: {config.auth_mode}")
+
+    if config.cipher == "DES" or config.hash_algo == "MD5":
+        if not config.allow_weak:
+            raise ValueError("DES and MD5 are disabled unless allow_weak=True is explicitly set.")
+        warn_if_weak(config)

@@ -1,6 +1,6 @@
 """Fully Reactive Visual Simulator & Live Dashboard for the Secure Communication Suite.
 
-Drives the REAL ChatServer, ChatClient, framing.py, fsm.py, and stubs.py
+Drives the REAL ChatServer, ChatClient, framing.py, fsm.py, and pure-Python crypto modules
 over live localhost TCP sockets with instant Server-Sent Events (SSE) push updates,
 real file upload/download, per-user live cards, animated packet flow, and attack simulation.
 Zero external dependencies — works 100% offline!
@@ -23,8 +23,7 @@ import time
 import urllib.parse
 import webbrowser
 
-# INTEGRATION: Swap `stubs` for real crypto modules once integrated
-from . import stubs
+from . import crypto_provider as crypto
 from .config import SuiteConfig
 from .framing import MessageType, construct_frame
 from .fsm import ConnectionFSM, ProtocolError
@@ -109,7 +108,7 @@ class SimulationController:
 
     def reset(self) -> dict:
         self.stop_server(quiet=True)
-        stubs.reset_auth_store()
+        crypto.reset_auth_store()
         with self.lock:
             self.registered_users = {}
             self.inboxes = {}
@@ -131,11 +130,11 @@ class SimulationController:
     def start_server(self) -> dict:
         if self.server is not None:
             return {"ok": True, "state": self.get_state()}
-        self.server = ChatServer(host="127.0.0.1", port=0, crypto=stubs)
+        self.server = ChatServer(host="127.0.0.1", port=0, crypto=crypto)
         self.server_thread = threading.Thread(target=self.server.start, daemon=True)
         self.server_thread.start()
 
-        deadline = time.time() + 2.0
+        deadline = time.time() + 5.0
         while self.server.port == 0 and time.time() < deadline:
             time.sleep(0.02)
 
@@ -167,8 +166,10 @@ class SimulationController:
         username = username.strip()
         if not username or not password:
             return {"ok": False, "error": "Username and password are required."}
-        # INTEGRATION: stubs.register -> auth.register
-        stubs.register(username, password)
+        try:
+            crypto.register(username, password)
+        except ValueError as err:
+            return {"ok": False, "error": str(err)}
         with self.lock:
             self.registered_users[username] = password
             self.inboxes.setdefault(username, [])
@@ -229,7 +230,7 @@ class SimulationController:
         dl_dir = os.path.join(self.tmpdir.name, f"{user}_downloads")
         os.makedirs(dl_dir, exist_ok=True)
         fp = (b"\x00" * 32) if bad_fingerprint else self.server.fingerprint
-        client = ChatClient("127.0.0.1", self.server.port, fp, crypto=stubs, download_dir=dl_dir)
+        client = ChatClient("127.0.0.1", self.server.port, fp, crypto=crypto, download_dir=dl_dir)
 
         ok = client.connect(user, password)
         trace: list[dict] = []
@@ -268,35 +269,35 @@ class SimulationController:
                 {"state": "HELLO", "packet": f"Fake Server ── Forged Server_Hello ──▶ {user}", "label": "Comparing server public key hash against pinned fingerprint..."},
                 {"state": "CLOSED", "packet": f"{user} ✕ ABORT (MITM DETECTED)", "label": "BLOCKED: Fingerprint mismatch! Session aborted & keys wiped."},
             ]
-        elif stubs.is_locked_out(user):
-            reason = f"Account LOCKED OUT for '{user}': password entered wrong {stubs.MAX_FAILED_LOGINS} times (MAX_FAILED_LOGINS={stubs.MAX_FAILED_LOGINS} reached)"
+        elif crypto.is_locked_out(user):
+            reason = f"Account LOCKED OUT for '{user}': password entered wrong {crypto.MAX_FAILED_LOGINS} times (MAX_FAILED_LOGINS={crypto.MAX_FAILED_LOGINS} reached)"
             trace = [
                 {"state": "INIT", "packet": f"{user} ── TCP Connect ──▶ Server", "label": "TCP connected"},
                 {"state": "HELLO", "packet": f"{user} ◀── Hello + Pin OK ──▶ Server", "label": "Server verified"},
                 {"state": "KEY_EXCHANGE", "packet": f"{user} ── Key_Exchange + KDF ──▶ Server", "label": "Encrypted channel established"},
                 {"state": "AWAIT_AUTH", "packet": f"{user} ── Encrypted AUTH_REQUEST ──▶ Server", "label": f"Sending encrypted credentials for '{user}'..."},
-                {"state": "AUTHENTICATING", "packet": f"Server checking auth.login('{user}', ***)...", "label": f"Account '{user}' has {stubs.failed_attempts(user)}/{stubs.MAX_FAILED_LOGINS} failed attempts -> LOCKED OUT!"},
+                {"state": "AUTHENTICATING", "packet": f"Server checking auth.login('{user}', ***)...", "label": f"Account '{user}' has {crypto.failed_attempts(user)}/{crypto.MAX_FAILED_LOGINS} failed attempts -> LOCKED OUT!"},
                 {"state": "CLOSED", "packet": f"Server ✕ ACCOUNT LOCKED (5/5 FAILS) ──▶ {user}", "label": reason},
             ]
         else:
-            attempts = stubs.failed_attempts(user)
-            reason = f"Invalid credentials (AUTH_DENIED — failed attempt {attempts}/{stubs.MAX_FAILED_LOGINS})"
+            attempts = crypto.failed_attempts(user)
+            reason = f"Invalid credentials (AUTH_DENIED — failed attempt {attempts}/{crypto.MAX_FAILED_LOGINS})"
             trace = [
                 {"state": "INIT", "packet": f"{user} ── TCP Connect ──▶ Server", "label": "TCP connected"},
                 {"state": "HELLO", "packet": f"{user} ◀── Hello + Pin OK ──▶ Server", "label": "Server verified"},
                 {"state": "KEY_EXCHANGE", "packet": f"{user} ── Key_Exchange + KDF ──▶ Server", "label": "Encrypted channel established"},
                 {"state": "AWAIT_AUTH", "packet": f"{user} ── Encrypted AUTH_REQUEST ──▶ Server", "label": f"Sending encrypted credentials for '{user}'..."},
-                {"state": "AUTHENTICATING", "packet": f"Server checking auth.login('{user}', ***)...", "label": f"Verifying password hash (failed {attempts}/{stubs.MAX_FAILED_LOGINS})..."},
-                {"state": "CLOSED", "packet": f"Server ✕ AUTH_DENIED ({attempts}/{stubs.MAX_FAILED_LOGINS}) ──▶ {user}", "label": reason},
+                {"state": "AUTHENTICATING", "packet": f"Server checking auth.login('{user}', ***)...", "label": f"Verifying password hash (failed {attempts}/{crypto.MAX_FAILED_LOGINS})..."},
+                {"state": "CLOSED", "packet": f"Server ✕ AUTH_DENIED ({attempts}/{crypto.MAX_FAILED_LOGINS}) ──▶ {user}", "label": reason},
             ]
 
-        self._log("Server", user, "LOCKED_OUT" if stubs.is_locked_out(user) else "ABORT", f"Handshake/Auth failed for '{user}': {reason}", state="CLOSED", status="blocked")
+        self._log("Server", user, "LOCKED_OUT" if crypto.is_locked_out(user) else "ABORT", f"Handshake/Auth failed for '{user}': {reason}", state="CLOSED", status="blocked")
         with self.lock:
             self.last_handshake = {
                 "user": user,
                 "enc_key": "WIPED (0000...0000)",
                 "mac_key": "WIPED (0000...0000)",
-                "auth_status": f"LOCKED OUT ({stubs.failed_attempts(user)}/{stubs.MAX_FAILED_LOGINS})" if stubs.is_locked_out(user) else f"AUTH_DENIED ({stubs.failed_attempts(user)}/{stubs.MAX_FAILED_LOGINS})",
+                "auth_status": f"LOCKED OUT ({crypto.failed_attempts(user)}/{crypto.MAX_FAILED_LOGINS})" if crypto.is_locked_out(user) else f"AUTH_DENIED ({crypto.failed_attempts(user)}/{crypto.MAX_FAILED_LOGINS})",
                 "key_status": "WIPED (0000...0000)",
             }
         client.close()
@@ -335,7 +336,7 @@ class SimulationController:
 
         seq_preview = client.fsm.tx_seq
         raw_preview = json.dumps({"to": target, "text": text}).encode("utf-8")
-        enc_preview = stubs.encrypt(
+        enc_preview = crypto.encrypt(
             client.enc_key or b"\x00" * 32,
             raw_preview,
             aad=pack_header_metadata(MessageType.MSG_CHAT, seq_preview),
@@ -392,7 +393,7 @@ class SimulationController:
 
         seq_preview = client.fsm.tx_seq
         sample_chunk = data[:96]
-        enc_chunk_preview = stubs.encrypt(
+        enc_chunk_preview = crypto.encrypt(
             client.enc_key or b"\x00" * 32,
             sample_chunk,
             aad=pack_header_metadata(MessageType.MSG_CHUNK, seq_preview + 1),
@@ -400,7 +401,7 @@ class SimulationController:
         wire_chunk_preview = construct_frame(MessageType.MSG_CHUNK, seq_preview + 1, enc_chunk_preview)
 
         file_id = client.send_file(src_path, to=target, chunk_size=32768)
-        sha_hex = stubs.digest(data).hex()
+        sha_hex = crypto.digest(data).hex()
         with self.lock:
             self.inboxes.setdefault(sender, []).append({
                 "time": time.strftime("%H:%M:%S"),
@@ -427,7 +428,7 @@ class SimulationController:
             f"Streamed encrypted '{safe_name}' ({len(data)}B, id={file_id[:8]}...) + SHA-256 verified",
             state="AUTHENTICATED",
             encrypted=True,
-            hex_preview="sha256: " + stubs.digest(data).hex()[:24] + "...",
+            hex_preview="sha256: " + crypto.digest(data).hex()[:24] + "...",
         )
         return {
             "ok": True,
@@ -464,12 +465,12 @@ class SimulationController:
                 }
 
         if attack_type == "tamper":
-            key = stubs.new_session_key(32)
+            key = crypto.new_session_key(32)
             aad = pack_header_metadata(MessageType.MSG_CHAT, 7)
-            blob = bytearray(stubs.encrypt(key, b"Transfer $10 to Youssef", aad=aad))
+            blob = bytearray(crypto.encrypt(key, b"Transfer $10 to Youssef", aad=aad))
             blob[-1] ^= 0xFF
             try:
-                stubs.decrypt(key, bytes(blob), aad=aad)
+                crypto.decrypt(key, bytes(blob), aad=aad)
             except ValueError as err:
                 self._log("Attacker", "AES-EAX Tag", "BIT-FLIP TAMPER", f"BLOCKED -> Frame dropped: {err}", state="CLOSED", encrypted=True, hex_preview=bytes(blob[:16]).hex(" "), status="blocked")
                 return {
@@ -497,7 +498,7 @@ class SimulationController:
                 }
 
         if attack_type == "send_disconnected":
-            c = ChatClient("127.0.0.1", self.server.port if self.server else 0, b"\x00" * 32, crypto=stubs)
+            c = ChatClient("127.0.0.1", self.server.port if self.server else 0, b"\x00" * 32, crypto=crypto)
             c.close()
             try:
                 c.send("Hello after disconnect!", to="youssef")
@@ -510,12 +511,12 @@ class SimulationController:
                 }
 
         if attack_type == "lockout_5x":
-            demo_user = "lockout_demo"
-            stubs.register(demo_user, "real_secret_pass")
+            demo_user = f"lockout_demo_{time.time_ns()}"
+            crypto.register(demo_user, "real_secret_pass")
             for attempt in range(1, 6):
-                stubs.login(demo_user, f"wrong_guess_{attempt}")
+                crypto.login(demo_user, f"wrong_guess_{attempt}")
             # 6th attempt uses the CORRECT password — must still be rejected!
-            sixth_ok = stubs.login(demo_user, "real_secret_pass")
+            sixth_ok = crypto.login(demo_user, "real_secret_pass")
             with self.lock:
                 self.last_handshake = {
                     "user": demo_user,
@@ -565,19 +566,19 @@ class SimulationController:
             warning = f"WARNING (FR16): Using broken legacy crypto ({cipher} / {hash_algo}) with allow_weak=True — educational demo only!"
 
         cfg = SuiteConfig(cipher=cipher, hash_algo=hash_algo, allow_weak=allow_weak)
-        priv, pub = stubs.generate_keypair("RSA")
-        enc_key = stubs.new_session_key(32)
+        priv, pub = crypto.generate_keypair("RSA")
+        enc_key = crypto.new_session_key(32)
         allowed = set(self.registered_users.keys()) | {"zeyad", "youssef"}
 
         sender = SendPipeline(
             cfg,
             {"enc_key": enc_key, "sign_private_key": priv, "authenticated_users": allowed},
-            crypto=stubs,
+            crypto=crypto,
         )
         receiver = ReceivePipeline(
             cfg,
             {"enc_key": enc_key, "verify_public_key": pub},
-            crypto=stubs,
+            crypto=crypto,
         )
         msg_bytes = message.encode("utf-8")
         steps: list[dict] = []
@@ -592,7 +593,7 @@ class SimulationController:
 
             frame = sender.get()
             parsed = json.loads(frame.decode("utf-8"))
-            digest_hex = stubs.digest(msg_bytes, algo=cfg.hash_algo).hex()
+            digest_hex = crypto.digest(msg_bytes, algo=cfg.hash_algo).hex()
             blob_hex = parsed["blob"]
             sig_hex = parsed["sig"]
 

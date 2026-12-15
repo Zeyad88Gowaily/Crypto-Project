@@ -1,4 +1,4 @@
-"""Unit and integration tests for framing, FSM, and secure_chat (using stubs)."""
+"""Unit and integration tests for framing, FSM, and secure_chat (using real pure-Python crypto)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import threading
 import time
 import unittest
 
-from secure_suite import stubs
+from secure_suite import crypto_provider as crypto
 from secure_suite.framing import (
     HEADER_FORMAT,
     MAX_FRAME_SIZE,
@@ -76,16 +76,16 @@ class TestFSM(unittest.TestCase):
 
 class TestSecureChat(unittest.TestCase):
     def setUp(self):
-        stubs.reset_auth_store()
-        stubs.register("alice", "alice_pass")
-        stubs.register("bob", "bob_pass")
+        crypto.reset_auth_store()
+        crypto.register("alice", "alice_pass")
+        crypto.register("bob", "bob_pass")
 
-        self.server = ChatServer(host="127.0.0.1", port=0, crypto=stubs)
+        self.server = ChatServer(host="127.0.0.1", port=0, crypto=crypto)
         self.server_thread = threading.Thread(target=self.server.start, daemon=True)
         self.server_thread.start()
 
         # Wait briefly until the server binds and gets an OS port
-        deadline = time.time() + 2.0
+        deadline = time.time() + 5.0
         while self.server.port == 0 and time.time() < deadline:
             time.sleep(0.02)
         self.assertNotEqual(self.server.port, 0, "Server failed to bind a port")
@@ -95,8 +95,8 @@ class TestSecureChat(unittest.TestCase):
         self.server_thread.join(timeout=2.0)
 
     def test_multi_client_encrypted_chat(self):
-        alice = ChatClient("127.0.0.1", self.server.port, self.server.fingerprint, crypto=stubs)
-        bob = ChatClient("127.0.0.1", self.server.port, self.server.fingerprint, crypto=stubs)
+        alice = ChatClient("127.0.0.1", self.server.port, self.server.fingerprint, crypto=crypto)
+        bob = ChatClient("127.0.0.1", self.server.port, self.server.fingerprint, crypto=crypto)
         try:
             self.assertTrue(alice.connect("alice", "alice_pass"))
             self.assertTrue(bob.connect("bob", "bob_pass"))
@@ -123,8 +123,8 @@ class TestSecureChat(unittest.TestCase):
             with open(src_path, "wb") as f:
                 f.write(original_data)
 
-            alice = ChatClient("127.0.0.1", self.server.port, self.server.fingerprint, crypto=stubs)
-            bob = ChatClient("127.0.0.1", self.server.port, self.server.fingerprint, crypto=stubs, download_dir=download_dir)
+            alice = ChatClient("127.0.0.1", self.server.port, self.server.fingerprint, crypto=crypto)
+            bob = ChatClient("127.0.0.1", self.server.port, self.server.fingerprint, crypto=crypto, download_dir=download_dir)
             try:
                 self.assertTrue(alice.connect("alice", "alice_pass"))
                 self.assertTrue(bob.connect("bob", "bob_pass"))
@@ -154,7 +154,7 @@ class TestSecureChat(unittest.TestCase):
 
     def test_wrong_server_fingerprint_rejected(self):
         fake_fingerprint = b"\x00" * 32
-        alice = ChatClient("127.0.0.1", self.server.port, fake_fingerprint, crypto=stubs)
+        alice = ChatClient("127.0.0.1", self.server.port, fake_fingerprint, crypto=crypto)
         try:
             self.assertFalse(alice.connect("alice", "alice_pass"))
             self.assertTrue(alice.fsm.is_closed())
@@ -162,14 +162,14 @@ class TestSecureChat(unittest.TestCase):
             alice.close()
 
     def test_wrong_password_rejected(self):
-        alice = ChatClient("127.0.0.1", self.server.port, self.server.fingerprint, crypto=stubs)
+        alice = ChatClient("127.0.0.1", self.server.port, self.server.fingerprint, crypto=crypto)
         try:
             self.assertFalse(alice.connect("alice", "wrong_password"))
         finally:
             alice.close()
 
     def test_send_while_disconnected_blocked(self):
-        alice = ChatClient("127.0.0.1", self.server.port, self.server.fingerprint, crypto=stubs)
+        alice = ChatClient("127.0.0.1", self.server.port, self.server.fingerprint, crypto=crypto)
         # Never connected
         with self.assertRaises(ProtocolError):
             alice.send("Hello before connect!", to="bob")

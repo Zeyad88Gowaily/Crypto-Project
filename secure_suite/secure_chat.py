@@ -1,7 +1,8 @@
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 import json, socket, os, struct, threading, time, uuid 
-# INTEGRATION: Swap `stubs` for real crypto modules (block_cipher, public_key, hashing, auth, key_management)
-from . import stubs
+from . import crypto_provider
 from .framing import MessageType, send_frame, receive_frame
 from .fsm import ConnectionFSM, ProtocolError, HelloState, AwaitAuthState, AuthenticatedState, AuthenticatingState   
 
@@ -49,7 +50,7 @@ class ClientSession:
     send_lock: threading.Lock = field(default_factory=threading.Lock)
 
 class ChatServer:
-    def __init__(self, host: str = "127.0.0.1", port: int = 0,crypto=stubs): # TBC -- crypto = stubs      
+    def __init__(self, host: str = "127.0.0.1", port: int = 0, crypto=crypto_provider):
         self.host = host
         self.crypto = crypto
         self.port = port
@@ -235,7 +236,7 @@ class ChatServer:
 
 
 class ChatClient:
-    def __init__(self, host: str, port: int, server_fingerprint: bytes, crypto=stubs, download_dir: str = "."):
+    def __init__(self, host: str, port: int, server_fingerprint: bytes, crypto=crypto_provider, download_dir: str = "."):
         self.host = host
         self.port = port
         self.server_fingerprint = server_fingerprint

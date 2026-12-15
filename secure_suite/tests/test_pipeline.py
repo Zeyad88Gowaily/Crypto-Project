@@ -1,29 +1,32 @@
-"""Unit tests for SendPipeline and ReceivePipeline (using stubs)."""
+"""Unit tests for SendPipeline and ReceivePipeline (using real pure-Python crypto)."""
 
 import json
 import unittest
 
-from secure_suite import stubs
+from secure_suite import crypto_provider as crypto
 from secure_suite.config import SuiteConfig
 from secure_suite.pipeline import ReceivePipeline, SendPipeline
 
 
 class TestPipeline(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.priv, cls.pub = crypto.generate_keypair("RSA")
+
     def setUp(self):
         self.cfg = SuiteConfig()
-        priv, pub = stubs.generate_keypair("RSA")
-        enc_key = stubs.new_session_key(32)
+        enc_key = crypto.new_session_key(32)
         self.send_keys = {
             "enc_key": enc_key,
-            "sign_private_key": priv,
+            "sign_private_key": self.priv,
             "authenticated_users": {"zeyad", "youssef"},
         }
         self.recv_keys = {
             "enc_key": enc_key,
-            "verify_public_key": pub,
+            "verify_public_key": self.pub,
         }
-        self.sender = SendPipeline(self.cfg, self.send_keys, crypto=stubs)
-        self.receiver = ReceivePipeline(self.cfg, self.recv_keys, crypto=stubs)
+        self.sender = SendPipeline(self.cfg, self.send_keys, crypto=crypto)
+        self.receiver = ReceivePipeline(self.cfg, self.recv_keys, crypto=crypto)
 
     def tearDown(self):
         self.sender.shutdown()

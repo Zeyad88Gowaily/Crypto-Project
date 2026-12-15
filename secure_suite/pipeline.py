@@ -10,8 +10,7 @@ import json
 import queue
 import threading
 
-# INTEGRATION: Swap `stubs` for real crypto modules (block_cipher, public_key, hashing)
-from . import stubs
+from . import crypto_provider
 from .block_cipher import EncryptionWorker
 from .config import SuiteConfig
 
@@ -19,7 +18,7 @@ from .config import SuiteConfig
 class SendPipeline:
     """3-stage threaded send pipeline: hash -> encrypt -> sign."""
 
-    def __init__(self, config: SuiteConfig, keys: dict, crypto=stubs):
+    def __init__(self, config: SuiteConfig, keys: dict, crypto=crypto_provider):
         self.config = config
         self.keys = keys
         self.crypto = crypto
@@ -108,7 +107,7 @@ class SendPipeline:
 class ReceivePipeline:
     """3-stage threaded receive pipeline: verify -> decrypt -> check hash."""
 
-    def __init__(self, config: SuiteConfig, keys: dict, crypto=stubs):
+    def __init__(self, config: SuiteConfig, keys: dict, crypto=crypto_provider):
         self.config = config
         self.keys = keys
         self.crypto = crypto
