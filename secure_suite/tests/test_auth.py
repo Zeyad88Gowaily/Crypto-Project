@@ -7,10 +7,15 @@ import unittest
 from unittest.mock import patch
 
 from secure_suite import auth
-from secure_suite.stubs import generate_keypair, sign
+from secure_suite.public_key import generate_keypair, sign
 
 
 class TestAuthModule(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.priv, cls.pub = generate_keypair("RSA")
+        cls.other_priv, cls.other_pub = generate_keypair("RSA")
+
     def setUp(self) -> None:
         auth.reset_auth_store()
 
@@ -33,7 +38,7 @@ class TestAuthModule(unittest.TestCase):
         self.assertEqual(len(dk), 32)
         self.assertNotIn(secret.encode("utf-8"), salt + dk)
 
-    def test_salted_scrypt_produces_different_hashes_for_same_password(self) -> None:
+    def test_salted_pbkdf2_produces_different_hashes_for_same_password(self) -> None:
         auth.register("alice", "SamePassword123")
         auth.register("bob", "SamePassword123")
         salt_a, dk_a = auth._USERS["alice"]
@@ -81,55 +86,48 @@ class TestAuthModule(unittest.TestCase):
     # -- Self-Signed Certificate & Challenge-Response (FR13) -----------------
 
     def test_make_and_verify_cert_success(self) -> None:
-        priv, pub = generate_keypair("RSA")
-        cert = auth.make_cert("alice", priv, pub, valid_days=7)
+        cert = auth.make_cert("alice", self.priv, self.pub, valid_days=7)
         challenge = os.urandom(32)
-        sig = sign(priv, challenge)
+        sig = sign(self.priv, challenge)
 
         self.assertTrue(auth.verify_cert(cert, challenge, sig))
 
     def test_verify_cert_rejects_tampered_public_key(self) -> None:
-        priv, pub = generate_keypair("RSA")
-        _, attacker_pub = generate_keypair("RSA")
-        cert = auth.make_cert("alice", priv, pub, valid_days=7)
+        cert = auth.make_cert("alice", self.priv, self.pub, valid_days=7)
 
         parsed = json.loads(cert.decode("utf-8"))
-        parsed["body"]["public_key"] = attacker_pub.hex()
+        parsed["body"]["public_key"] = self.other_pub.hex()
         tampered_cert = json.dumps(parsed).encode("utf-8")
 
         challenge = os.urandom(32)
-        sig = sign(priv, challenge)
+        sig = sign(self.priv, challenge)
         self.assertFalse(auth.verify_cert(tampered_cert, challenge, sig))
 
     def test_verify_cert_rejects_tampered_name(self) -> None:
-        priv, pub = generate_keypair("RSA")
-        cert = auth.make_cert("alice", priv, pub, valid_days=7)
+        cert = auth.make_cert("alice", self.priv, self.pub, valid_days=7)
 
         parsed = json.loads(cert.decode("utf-8"))
         parsed["body"]["name"] = "admin"
         tampered_cert = json.dumps(parsed).encode("utf-8")
 
         challenge = os.urandom(32)
-        sig = sign(priv, challenge)
+        sig = sign(self.priv, challenge)
         self.assertFalse(auth.verify_cert(tampered_cert, challenge, sig))
 
     def test_verify_cert_rejects_expired_certificate(self) -> None:
-        priv, pub = generate_keypair("RSA")
-        cert = auth.make_cert("alice", priv, pub, valid_days=1)
+        cert = auth.make_cert("alice", self.priv, self.pub, valid_days=1)
         challenge = os.urandom(32)
-        sig = sign(priv, challenge)
+        sig = sign(self.priv, challenge)
 
         future_time = time.time() + 2 * 86400
         with patch("time.time", return_value=future_time):
             self.assertFalse(auth.verify_cert(cert, challenge, sig))
 
     def test_verify_cert_rejects_wrong_challenge_signature(self) -> None:
-        priv, pub = generate_keypair("RSA")
-        other_priv, _ = generate_keypair("RSA")
-        cert = auth.make_cert("alice", priv, pub, valid_days=7)
+        cert = auth.make_cert("alice", self.priv, self.pub, valid_days=7)
 
         challenge = os.urandom(32)
-        wrong_sig = sign(other_priv, challenge)
+        wrong_sig = sign(self.other_priv, challenge)
         self.assertFalse(auth.verify_cert(cert, challenge, wrong_sig))
 
     def test_verify_cert_rejects_malformed_bytes(self) -> None:
