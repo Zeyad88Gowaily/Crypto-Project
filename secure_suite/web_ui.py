@@ -16,6 +16,7 @@ import http.server
 import json
 import os
 import queue
+import socket
 import socketserver
 import tempfile
 import threading
@@ -29,6 +30,17 @@ from .framing import MessageType, construct_frame
 from .fsm import ConnectionFSM, ProtocolError
 from .pipeline import ReceivePipeline, SendPipeline
 from .secure_chat import ChatClient, ChatServer, pack_header_metadata
+
+
+def _get_lan_ip() -> str:
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("8.8.8.8", 80))
+        return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        s.close()
 
 
 class SimulationController:
@@ -150,9 +162,9 @@ class SimulationController:
                 @staticmethod
                 def generate_keypair(kind: str = "RSA"):
                     return priv, pub
-            self.server = ChatServer(host="127.0.0.1", port=0, crypto=_FastCrypto())
+            self.server = ChatServer(host="0.0.0.0", port=0, crypto=_FastCrypto())
         else:
-            self.server = ChatServer(host="127.0.0.1", port=0, crypto=crypto)
+            self.server = ChatServer(host="0.0.0.0", port=0, crypto=crypto)
         self.server_thread = threading.Thread(target=self.server.start, daemon=True)
         self.server_thread.start()
 
@@ -843,7 +855,7 @@ class SimulationController:
             return {
                 "server": {
                     "running": self.server is not None,
-                    "host": self.server.host if self.server else "127.0.0.1",
+                    "host": _get_lan_ip(),
                     "port": self.server.port if self.server else 0,
                     "fingerprint": self.server.fingerprint.hex() if self.server else "",
                 },
@@ -1157,6 +1169,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <button id="tab-btn-sec" class="tab-btn" onclick="switchTab('sec')">Security Tests</button>
     <button id="tab-btn-pipe" class="tab-btn" onclick="switchTab('pipe')">Worker Pipeline</button>
     <button id="tab-btn-sniff" class="tab-btn" onclick="switchTab('sniff')">Packet Sniffer</button>
+    <button id="tab-btn-remote" class="tab-btn" onclick="switchTab('remote')">Remote Device</button>
   </div>
 
   <!-- TAB 1: Live Chat & Handshake -->
@@ -1481,7 +1494,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     </div>
   </div>
 
-  <!-- TAB 3: Wireshark / Eavesdropper View -->
+  <!-- TAB 5: Wireshark / Eavesdropper View -->
   <div id="tab-sniff" style="display:none">
     <div class="card">
       <div class="card-title">
@@ -1489,6 +1502,37 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <span class="mono" style="color:var(--muted)">[4B LENGTH | 1B TYPE | 4B SEQ] + [TAG + CIPHERTEXT]</span>
       </div>
       <div id="sniffer-list" style="display:flex;flex-direction:column;gap:10px"></div>
+    </div>
+  </div>
+
+  <!-- TAB 6: Remote Device (Phone or 2nd Laptop over Wi-Fi) -->
+  <div id="tab-remote" style="display:none">
+    <div class="card">
+      <div class="card-title">
+        <span>Connect a Remote Device (Phone or 2nd Laptop on Same Wi-Fi)</span>
+        <a class="btn btn-sm" href="/remote" target="_blank" style="text-decoration:none">Open Remote Window Here</a>
+      </div>
+      <div class="walk-grid mono" style="margin-top:4px">
+        <div class="walk-step lit">
+          <b style="font-size:13px">Option 1: Phone / Tablet Browser (No Python Needed)</b>
+          <pre id="rem-phone-info">1. Start Server &amp; add users in Tab 1 (or click Quick Demo).
+2. Connect your phone to the same Wi-Fi / hotspot.
+3. Open this URL in your phone's browser:
+
+   http://...:8080/remote
+
+Messages &amp; files from your phone appear live in Tab 1 and Packet Sniffer!</pre>
+        </div>
+        <div class="walk-step lit">
+          <b style="font-size:13px">Option 2: 2nd Laptop (True Remote TCP Client)</b>
+          <pre id="rem-laptop-info">Run on the 2nd laptop (same Wi-Fi):
+
+   python -m secure_suite.lan_chat client --host ... --port ...
+
+Server Fingerprint (paste on 2nd laptop):
+   —</pre>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -1666,6 +1710,25 @@ HTML_PAGE = r"""<!DOCTYPE html>
     const srvBtn = document.getElementById('btn-srv-toggle');
     srvBtn.textContent = running ? 'Stop Server' : 'Start Server';
     srvBtn.className = running ? 'btn' : 'btn btn-solid';
+
+    const lanIp = data.server.host || '127.0.0.1';
+    const uiPort = window.location.port || '8080';
+    const remPhone = document.getElementById('rem-phone-info');
+    const remLap = document.getElementById('rem-laptop-info');
+    if (remPhone) {
+      remPhone.textContent =
+        `1. Start Server & add users in Tab 1 (or click Quick Demo).\n` +
+        `2. Connect your phone to the same Wi-Fi / hotspot.\n` +
+        `3. Open this URL in Chrome / Safari on your phone:\n\n` +
+        `   http://${lanIp}:${uiPort}/remote\n\n` +
+        `Messages & files from your phone go through the real ChatServer\n` +
+        `and show up live in Tab 1 and Packet Sniffer!`;
+    }
+    if (remLap) {
+      remLap.textContent = running
+        ? `Run on the 2nd laptop (same Wi-Fi):\n\n   python -m secure_suite.lan_chat client --host ${lanIp} --port ${data.server.port}\n\nServer Fingerprint (paste on 2nd laptop):\n   ${data.server.fingerprint}`
+        : `Start the TCP Server in Tab 1 first to get the TCP port and RSA-2048 fingerprint.`;
+    }
 
     renderUserCards(data);
 
@@ -1876,7 +1939,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     localStorage.setItem('scs_theme', name);
   }
   function switchTab(tab) {
-    for (const t of ['chat', 'crypto', 'sec', 'pipe', 'sniff']) {
+    for (const t of ['chat', 'crypto', 'sec', 'pipe', 'sniff', 'remote']) {
       document.getElementById(`tab-${t}`).style.display = tab === t ? '' : 'none';
       document.getElementById(`tab-btn-${t}`).className = 'tab-btn' + (tab === t ? ' active' : '');
     }
@@ -2271,7 +2334,135 @@ HTML_PAGE = r"""<!DOCTYPE html>
 """
 
 
-def run_web_ui(host: str = "127.0.0.1", port: int = 8080) -> None:
+REMOTE_HTML = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Secure Chat — Remote Device</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f3f4f6; color: #111827; min-height: 100vh; padding: 14px; display: flex; justify-content: center; }
+  .wrap { width: 100%; max-width: 560px; display: flex; flex-direction: column; gap: 12px; }
+  .mono { font-family: 'Cascadia Code', Consolas, monospace; }
+  .card { background: #fff; border: 1px solid #d1d5db; border-radius: 10px; padding: 15px; box-shadow: 0 1px 3px rgba(0,0,0,0.06); }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  h1 { font-size: 16px; font-weight: 700; }
+  .sub { font-size: 11.5px; color: #4b5563; margin-top: 2px; }
+  .badge { font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: #f3f4f6; color: #4b5563; border: 1px solid #d1d5db; }
+  .badge.on { background: #f0fdf4; color: #16a34a; border-color: #86efac; }
+  label { display: block; font-size: 11.5px; font-weight: 600; color: #374151; margin-bottom: 4px; }
+  input[type="text"], input[type="password"] { width: 100%; padding: 9px 10px; border: 1px solid #d1d5db; border-radius: 7px; font-size: 13px; font-family: 'Cascadia Code', Consolas, monospace; }
+  .btn { border: 1px solid #d1d5db; background: #fff; color: #111827; padding: 9px 14px; border-radius: 7px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .btn-primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+  .btn-danger { background: #fef2f2; border-color: #fca5a5; color: #dc2626; }
+  .chat-box { height: 340px; overflow-y: auto; background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 11px; display: flex; flex-direction: column; gap: 7px; margin: 10px 0; }
+  .msg { max-width: 85%; padding: 8px 11px; border-radius: 8px; font-size: 13px; font-family: 'Cascadia Code', Consolas, monospace; word-break: break-word; }
+  .msg.in { align-self: flex-start; background: #fff; border: 1px solid #d1d5db; }
+  .msg.out { align-self: flex-end; background: #eff6ff; border: 1px solid #93c5fd; color: #1e3a8a; }
+  .ts { font-size: 10px; opacity: 0.6; margin-right: 5px; }
+  .dl { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .dl a { font-size: 11.5px; font-weight: 600; color: #16a34a; background: #f0fdf4; border: 1px solid #86efac; padding: 4px 10px; border-radius: 6px; text-decoration: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <div><h1>Secure Chat — Remote Client</h1><div class="sub mono" id="srv-sub">Connecting to server...</div></div>
+      <span id="rem-badge" class="badge mono">Offline</span>
+    </div>
+  </div>
+  <div id="rem-login" class="card">
+    <div style="margin-bottom:8px"><label>Username</label><input id="ru" type="text" value="youssef" placeholder="youssef or zeyad"/></div>
+    <div style="margin-bottom:10px"><label>Password</label><input id="rp" type="password" value="youssef_pass" onkeydown="if(event.key==='Enter')remConnect()"/></div>
+    <button class="btn btn-primary" style="width:100%" onclick="remConnect()">Login &amp; Handshake</button>
+    <div id="rem-err" class="mono" style="color:#dc2626;font-size:12px;margin-top:8px"></div>
+  </div>
+  <div id="rem-chat" class="card" style="display:none">
+    <div class="row" style="justify-content:space-between">
+      <span id="rem-me" class="mono" style="font-size:12px;font-weight:700"></span>
+      <button class="btn btn-danger" style="padding:5px 10px;font-size:11.5px" onclick="remDisconnect()">Disconnect</button>
+    </div>
+    <div id="rem-box" class="chat-box"></div>
+    <div class="row" style="margin-bottom:8px">
+      <input id="rem-to" type="text" value="*" style="max-width:110px" placeholder="to (*)"/>
+      <input id="rem-msg" type="text" style="flex:1" placeholder="Type encrypted message..." onkeydown="if(event.key==='Enter')remSend()"/>
+      <button class="btn btn-primary" onclick="remSend()">Send</button>
+    </div>
+    <div class="row" style="justify-content:space-between">
+      <label class="btn" style="margin:0;cursor:pointer;font-size:12px">Send File<input type="file" style="display:none" onchange="remFile(this)"/></label>
+      <span class="sub mono">Set recipient (not *) to send file</span>
+    </div>
+    <div id="rem-dl" class="dl mono"></div>
+  </div>
+</div>
+<script>
+  let myUser = localStorage.getItem('rem_user') || '';
+  async function api(p, b) {
+    const r = await fetch(p, b !== undefined ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)} : {});
+    return await r.json();
+  }
+  function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+  function render(d) {
+    document.getElementById('srv-sub').textContent = d.server.running ? `Server ${d.server.host}:${d.server.port}` : 'Server stopped — start it on laptop first';
+    const info = myUser && d.clients ? d.clients[myUser] : null;
+    const online = !!(info && info.connected);
+    const badge = document.getElementById('rem-badge');
+    badge.textContent = online ? `Online (${myUser})` : 'Offline';
+    badge.className = 'badge mono' + (online ? ' on' : '');
+    document.getElementById('rem-login').style.display = online ? 'none' : '';
+    document.getElementById('rem-chat').style.display = online ? '' : 'none';
+    if (online) {
+      document.getElementById('rem-me').textContent = `${myUser} • ${info.key_status}`;
+      const msgs = (d.inboxes && d.inboxes[myUser]) || [];
+      const box = document.getElementById('rem-box');
+      box.innerHTML = msgs.map(m => `<div class="msg ${m.direction}"><span class="ts">${m.time}</span>${esc(m.text)}</div>`).join('');
+      box.scrollTop = box.scrollHeight;
+      const files = (d.received_files && d.received_files[myUser]) || [];
+      document.getElementById('rem-dl').innerHTML = files.map(f => `<a href="/api/download?user=${encodeURIComponent(myUser)}&file=${encodeURIComponent(f.name)}" download>Download ${esc(f.name)} (${f.size}B)</a>`).join('');
+    }
+  }
+  async function remConnect() {
+    const u = document.getElementById('ru').value.trim();
+    const p = document.getElementById('rp').value;
+    document.getElementById('rem-err').textContent = 'Running handshake...';
+    const r = await api('/api/connect', { user: u, password: p });
+    if (r.ok) { myUser = u; localStorage.setItem('rem_user', u); document.getElementById('rem-err').textContent = ''; }
+    else document.getElementById('rem-err').textContent = r.error || 'Login failed (make sure user is registered on laptop!)';
+    if (r.state) render(r.state);
+  }
+  async function remDisconnect() { if (myUser) await api('/api/disconnect', { user: myUser }); }
+  async function remSend() {
+    const inp = document.getElementById('rem-msg');
+    const text = inp.value.trim();
+    if (!text || !myUser) return;
+    inp.value = '';
+    await api('/api/send', { from: myUser, to: document.getElementById('rem-to').value.trim() || '*', text });
+  }
+  async function remFile(el) {
+    const f = el.files[0]; el.value = '';
+    if (!f || !myUser) return;
+    const to = document.getElementById('rem-to').value.trim();
+    if (!to || to === '*') { alert('Enter a specific recipient username (not *).'); return; }
+    const buf = new Uint8Array(await f.arrayBuffer());
+    let bin = ''; for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
+    await api('/api/send_file', { from: myUser, to, filename: f.name, data_b64: btoa(bin) });
+  }
+  function connectSSE() {
+    const es = new EventSource('/api/stream');
+    es.onmessage = (e) => render(JSON.parse(e.data));
+    es.onerror = () => { es.close(); setTimeout(connectSSE, 1200); };
+  }
+  api('/api/state').then(render);
+  connectSSE();
+</script>
+</body>
+</html>
+"""
+
+
+def run_web_ui(host: str = "0.0.0.0", port: int = 8080) -> None:
     controller = SimulationController()
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -2290,6 +2481,13 @@ def run_web_ui(host: str = "127.0.0.1", port: int = 8080) -> None:
             parsed = urllib.parse.urlparse(self.path)
             if parsed.path == "/":
                 raw = HTML_PAGE.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+            elif parsed.path == "/remote":
+                raw = REMOTE_HTML.encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
@@ -2414,10 +2612,12 @@ def run_web_ui(host: str = "127.0.0.1", port: int = 8080) -> None:
                 return  # Normal when browser refreshes or closes a tab
             super().handle_error(request, client_address)
 
-    url = f"http://{host}:{port}"
-    print(f"Secure Communication Suite Reactive UI running at {url}")
+    lan_ip = _get_lan_ip()
+    local_url = f"http://127.0.0.1:{port}"
+    print(f"Secure Communication Suite UI running at {local_url}")
+    print(f"Phone / Remote Device Chat URL        : http://{lan_ip}:{port}/remote")
     print("Press Ctrl+C to stop.")
-    webbrowser.open(url)
+    webbrowser.open(local_url)
 
     with ReusableTCPServer((host, port), Handler) as httpd:
         try:
