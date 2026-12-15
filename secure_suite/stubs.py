@@ -20,6 +20,8 @@ import json
 import os
 import time
 
+from Crypto.Cipher import AES
+
 
 # 1. Hashing stubs (matches hashing.py)
 
@@ -37,6 +39,25 @@ def hmac_tag(key: bytes, data: bytes) -> bytes:
     return hmac.new(key, data, hashlib.sha256).digest()
 
 
+def pbkdf2_key(password: bytes, salt: bytes, key_length: int = 32, iterations: int = 600_000) -> bytes:
+    """Derive a key with PBKDF2-HMAC-SHA-256."""
+    if not isinstance(password, (bytes, bytearray, memoryview)):
+        raise TypeError("password must be bytes-like")
+    if not isinstance(salt, (bytes, bytearray, memoryview)):
+        raise TypeError("salt must be bytes-like")
+    if isinstance(key_length, bool) or not isinstance(key_length, int) or key_length <= 0:
+        raise ValueError("key_length must be a positive integer")
+    if isinstance(iterations, bool) or not isinstance(iterations, int) or iterations <= 0:
+        raise ValueError("iterations must be a positive integer")
+    return hashlib.pbkdf2_hmac(
+        "sha256",
+        bytes(password),
+        bytes(salt),
+        iterations,
+        dklen=key_length,
+    )
+
+
 def verify_digest(data: bytes, expected: bytes, algo: str = "SHA-256") -> bool:
     """Constant-time digest comparison."""
     return hmac.compare_digest(digest(data, algo), expected)
@@ -45,17 +66,26 @@ def verify_digest(data: bytes, expected: bytes, algo: str = "SHA-256") -> bool:
 # 2. Block cipher stubs (matches block_cipher.py)
 
 def encrypt(key: bytes, data: bytes, aad: bytes = b"", cipher: str = "AES-EAX") -> bytes:
-    """Stub authenticated encryption: prepends a 32-byte HMAC tag over (aad || data).
-
-    Detects wrong key, modified ciphertext, or modified AAD (type/seq),
-    just like real AES-EAX.
-    """
+    """Return nonce || ciphertext || tag for AES-EAX; other modes remain stubs."""
+    if cipher == "AES-EAX":
+        nonce = os.urandom(16)
+        aes = AES.new(key, AES.MODE_EAX, nonce=nonce)
+        aes.update(aad)
+        ciphertext, tag = aes.encrypt_and_digest(data)
+        return nonce + ciphertext + tag
     tag = hmac_tag(key, aad + data)
     return tag + data
 
 
 def decrypt(key: bytes, blob: bytes, aad: bytes = b"", cipher: str = "AES-EAX") -> bytes:
-    """Stub authenticated decryption; raises ValueError if tag verification fails."""
+    """Decrypt AES-EAX blobs; other modes use the temporary HMAC simulation."""
+    if cipher == "AES-EAX":
+        if len(blob) < 32:
+            raise ValueError("Ciphertext blob too short")
+        nonce, tag, ciphertext = blob[:16], blob[-16:], blob[16:-16]
+        aes = AES.new(key, AES.MODE_EAX, nonce=nonce)
+        aes.update(aad)
+        return aes.decrypt_and_verify(ciphertext, tag)
     if len(blob) < 32:
         raise ValueError("Ciphertext blob too short")
     tag, data = blob[:32], blob[32:]
