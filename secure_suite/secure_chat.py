@@ -43,7 +43,6 @@ def send_packet(
                     raise result
                 payload = result
             else:
-                # INTEGRATION: stubs.encrypt -> block_cipher.encrypt
                 payload = crypto.encrypt(enc_key, payload, aad=aad)
         send_frame(sock, msg_type, seq, payload)
 
@@ -62,7 +61,6 @@ def receive_packet(sock: socket.socket,fsm: ConnectionFSM,crypto,enc_key: bytes 
     if was_encrypted and msg_type not in (MessageType.MSG_CLOSE, MessageType.MSG_ERROR):
         if enc_key is None:
             raise ValueError("Encryption key is required to decrypt packet.")
-        # INTEGRATION: stubs.decrypt -> block_cipher.decrypt
         raw = crypto.decrypt(enc_key, raw, aad=pack_header_metadata(msg_type, seq))
 
     return msg_type, raw
@@ -86,12 +84,9 @@ class ChatServer:
         self.crypto = crypto
         self.port = port
         
-        # Server Identity
-        # INTEGRATION: stubs.KeyStore -> key_management.KeyStore
+        # Server identity and keypair
         self.keystore = crypto.KeyStore()
-        # INTEGRATION: stubs.generate_keypair -> public_key.generate_keypair
         self.private_key, self.public_key = crypto.generate_keypair("RSA")
-        # INTEGRATION: stubs.digest -> hashing.digest
         self.fingerprint = crypto.digest(self.public_key)
         
         self._clients: dict[str, ClientSession] = {}
@@ -139,15 +134,14 @@ class ChatServer:
     def _handle_client(self, conn: socket.socket, addr: tuple[str, int]) -> None:
         session = ClientSession(sock=conn, addr=addr)
         try:
-            # 1. Receive Client_Hello
+            # Receive Client_Hello
             msg_type, payload = receive_packet(conn, session.fsm, self.crypto, None)
             if session.fsm.is_closed():
                 return
             client_nonce = bytes.fromhex(json.loads(payload.decode("utf-8"))["client_nonce"])
 
-            # 2. Send Server_Hello (server nonce + pubkey + signature)
+            # Send Server_Hello with nonce, pubkey, and signature
             server_nonce = os.urandom(16)
-            # INTEGRATION: stubs.sign -> public_key.sign
             signature = self.crypto.sign(self.private_key, client_nonce + server_nonce)
             hello_payload = json.dumps({
                 "server_nonce": server_nonce.hex(),
@@ -156,13 +150,11 @@ class ChatServer:
             }).encode("utf-8")
             send_packet(conn, session.fsm, self.crypto, None, MessageType.Server_Hello, hello_payload, lock=session.send_lock)
 
-            # 3. Receive Key_Exchange & derive session keys
+            # Receive Key_Exchange and derive session keys
             msg_type, payload = receive_packet(conn, session.fsm, self.crypto, None)
             if session.fsm.is_closed():
                 return
-            # INTEGRATION: stubs.unwrap_key -> public_key.unwrap_key
             secret = self.crypto.unwrap_key(self.private_key, payload)
-            # INTEGRATION: stubs.derive_keys -> key_management.derive_keys
             session.enc_key, session.mac_key = self.crypto.derive_keys(secret, client_nonce, server_nonce)
             session.enc_worker = EncryptionWorker(
                 queue.Queue(),
@@ -171,10 +163,9 @@ class ChatServer:
                 encrypt_fn=self.crypto.encrypt,
             )
             session.enc_worker.start()
-            # INTEGRATION: stubs.KeyStore.add_session_key -> key_management.KeyStore.add_session_key
             self.keystore.add_session_key(session.session_id, session.enc_key)
 
-            # 4. Encrypted Auth Loop
+            # Encrypted auth loop
             while not session.fsm.is_authenticated() and not session.fsm.is_closed():
                 msg_type, payload = receive_packet(conn, session.fsm, self.crypto, session.enc_key)
                 if session.fsm.is_closed():
@@ -183,7 +174,6 @@ class ChatServer:
                 username = creds["username"]
                 password = creds["password"]
 
-                # INTEGRATION: stubs.login -> auth.login
                 if self.crypto.login(username, password):
                     session.username = username
                     send_packet(conn, session.fsm, self.crypto, session.enc_key, MessageType.AUTH_OK, b"", lock=session.send_lock, enc_worker=session.enc_worker)
@@ -198,7 +188,7 @@ class ChatServer:
                         return
                     session.fsm.transition_to(AwaitAuthState())
 
-            # 5. Authenticated Chat & File Routing Loop
+            # Authenticated chat and file routing loop
             while not self._stop_event.is_set() and not session.fsm.is_closed():
                 msg_type, payload = receive_packet(conn, session.fsm, self.crypto, session.enc_key)
                 if session.fsm.is_closed():
@@ -266,7 +256,6 @@ class ChatServer:
             with session.send_lock:
                 _stop_enc_worker(session.enc_worker)
                 session.enc_worker = None
-            # INTEGRATION: stubs.KeyStore.end_session -> key_management.KeyStore.end_session
             self.keystore.end_session(session.session_id)
             session.enc_key = None
             session.mac_key = None
@@ -284,7 +273,6 @@ class ChatClient:
         self.crypto = crypto
         self.download_dir = download_dir
 
-        # INTEGRATION: stubs.KeyStore -> key_management.KeyStore
         self.keystore = crypto.KeyStore()
         self.fsm = ConnectionFSM("client")
         self.session_id = str(uuid.uuid4())
@@ -297,18 +285,18 @@ class ChatClient:
         self._incoming_files: dict[str, dict] = {}
 
     def connect(self, username: str, password: str) -> bool:
-        """Run the handshake and authenticate."""
+        # Run handshake and authenticate
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._sock.connect((self.host, self.port))
 
         try:
-            # 1. Send Client_Hello
+            # Send Client_Hello
             client_nonce = os.urandom(16)
             hello_payload = json.dumps({"client_nonce": client_nonce.hex()}).encode("utf-8")
             send_packet(self._sock, self.fsm, self.crypto, None, MessageType.Client_Hello, hello_payload, lock=self._send_lock)
             self.fsm.transition_to(HelloState())
 
-            # 2. Receive Server_Hello & verify pinned fingerprint + signature
+            # Receive Server_Hello and verify fingerprint + signature
             msg_type, payload = receive_packet(self._sock, self.fsm, self.crypto, None)
             if self.fsm.is_closed():
                 return False
@@ -317,23 +305,18 @@ class ChatClient:
             server_pubkey = bytes.fromhex(server_hello["server_pubkey"])
             signature = bytes.fromhex(server_hello["signature"])
 
-            # INTEGRATION: stubs.verify_digest -> hashing.verify_digest
             if not self.crypto.verify_digest(server_pubkey, self.server_fingerprint):
                 self.close()
                 return False
-            # INTEGRATION: stubs.verify -> public_key.verify
             if not self.crypto.verify(server_pubkey, client_nonce + server_nonce, signature):
                 self.close()
                 return False
 
-            # 3. Generate session secret, wrap with server pubkey, derive keys
-            # INTEGRATION: stubs.new_session_key -> key_management.new_session_key
+            # Generate session secret, wrap with server pubkey, and derive keys
             secret = self.crypto.new_session_key(32)
-            # INTEGRATION: stubs.wrap_key -> public_key.wrap_key
             wrapped = self.crypto.wrap_key(server_pubkey, secret)
             send_packet(self._sock, self.fsm, self.crypto, None, MessageType.Key_Exchange, wrapped, lock=self._send_lock)
 
-            # INTEGRATION: stubs.derive_keys -> key_management.derive_keys
             self.enc_key, self.mac_key = self.crypto.derive_keys(secret, client_nonce, server_nonce)
             self._enc_worker = EncryptionWorker(
                 queue.Queue(),
@@ -342,16 +325,15 @@ class ChatClient:
                 encrypt_fn=self.crypto.encrypt,
             )
             self._enc_worker.start()
-            # INTEGRATION: stubs.KeyStore.add_session_key -> key_management.KeyStore.add_session_key
             self.keystore.add_session_key(self.session_id, self.enc_key)
             self.fsm.transition_to(AwaitAuthState())
 
-            # 4. Send encrypted credentials
+            # Send encrypted credentials
             auth_payload = json.dumps({"username": username, "password": password}).encode("utf-8")
             send_packet(self._sock, self.fsm, self.crypto, self.enc_key, MessageType.AUTH_REQUEST, auth_payload, lock=self._send_lock, enc_worker=self._enc_worker)
             self.fsm.transition_to(AuthenticatingState())
 
-            # 5. Receive AUTH_OK or AUTH_DENIED
+            # Receive AUTH_OK or AUTH_DENIED
             msg_type, _ = receive_packet(self._sock, self.fsm, self.crypto, self.enc_key)
             if msg_type == MessageType.AUTH_OK:
                 self.username = username
@@ -376,7 +358,6 @@ class ChatClient:
 
         file_id = str(uuid.uuid4())
         filename = os.path.basename(filepath)
-        # INTEGRATION: stubs.digest -> hashing.digest
         sha256_hex = self.crypto.digest(data).hex()
         total_chunks = (len(data) + chunk_size - 1) // chunk_size
 
@@ -438,7 +419,6 @@ class ChatClient:
             assembled = b"".join(entry["chunks"][i] for i in range(meta["total_chunks"]))
             expected_hash = bytes.fromhex(meta["sha256"])
 
-            # INTEGRATION: stubs.verify_digest -> hashing.verify_digest
             ok = self.crypto.verify_digest(assembled, expected_hash)
             ack_payload = json.dumps({"file_id": file_id, "ok": ok}).encode("utf-8")
             send_packet(self._sock, self.fsm, self.crypto, self.enc_key, MessageType.MSG_ACK, ack_payload, lock=self._send_lock, enc_worker=self._enc_worker)

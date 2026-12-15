@@ -1,26 +1,17 @@
-"""SHA-256 implemented from scratch (FIPS 180-4), pure Python.
-
-Public API
-    SHA256(data=b"")  with  .update(data)  .digest()  .hexdigest()  .copy()
-    sha256(data)      -> 32-byte digest (one-shot helper)
-
-`data` may be bytes-like or str (str is encoded as UTF-8).
-"""
+# SHA-256 implementation (FIPS 180-4)
 import struct
 
 from ._util import to_bytes
 
 _MASK = 0xFFFFFFFF
 
-# Initial hash values: first 32 bits of the fractional parts of the
-# square roots of the first 8 primes.
+# Initial hash values (fractional parts of square roots of first 8 primes)
 _H0 = (
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
     0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 )
 
-# Round constants: first 32 bits of the fractional parts of the
-# cube roots of the first 64 primes.
+# Round constants (fractional parts of cube roots of first 64 primes)
 _K = (
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5,
     0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -42,13 +33,13 @@ _K = (
 
 
 def _rotr(x, n):
-    """Rotate a 32-bit word right by n bits."""
+    # Rotate a 32-bit word right by n bits
     return ((x >> n) | (x << (32 - n))) & _MASK
 
 
 def _compress(state, block):
-    """Absorb one 64-byte block into an 8-word state; return the new state."""
-    # 1. Message schedule: 16 words -> 64 words
+    # Compress one 64-byte block into the 8-word state
+    # Message schedule: 16 words -> 64 words
     w = list(struct.unpack(">16I", block))
     for t in range(16, 64):
         x = w[t - 15]
@@ -57,7 +48,7 @@ def _compress(state, block):
         s1 = _rotr(y, 17) ^ _rotr(y, 19) ^ (y >> 10)
         w.append((w[t - 16] + s0 + w[t - 7] + s1) & _MASK)
 
-    # 2. 64 rounds on a copy of the state
+    # 64 compression rounds
     a, b, c, d, e, f, g, h = state
     for t in range(64):
         big_s1 = _rotr(e, 6) ^ _rotr(e, 11) ^ _rotr(e, 25)
@@ -68,7 +59,7 @@ def _compress(state, block):
         t2 = (big_s0 + maj) & _MASK
         h, g, f, e, d, c, b, a = g, f, e, (d + t1) & _MASK, c, b, a, (t1 + t2) & _MASK
 
-    # 3. Feed-forward: add the result into the old state
+    # Add compressed chunk back into state
     return tuple((s + v) & _MASK for s, v in zip(state, (a, b, c, d, e, f, g, h)))
 
 
@@ -95,7 +86,7 @@ class SHA256:
         self._buffer = buf[full:]
 
     def digest(self):
-        """Return the 32-byte digest. Does not change this object."""
+        # Return 32-byte digest without modifying state
         zeros = (55 - self._length) % 64
         tail = (self._buffer + b"\x80" + b"\x00" * zeros
                 + struct.pack(">Q", (self._length * 8) & 0xFFFFFFFFFFFFFFFF))
@@ -108,7 +99,7 @@ class SHA256:
         return self.digest().hex()
 
     def copy(self):
-        """Return an independent clone (same state, buffer and length)."""
+        # Return an independent clone of this hasher
         other = SHA256.__new__(SHA256)
         other._state = self._state
         other._buffer = self._buffer
@@ -117,5 +108,5 @@ class SHA256:
 
 
 def sha256(data=b""):
-    """One-shot helper: return the 32-byte SHA-256 digest of `data`."""
+    # Return the 32-byte SHA-256 digest of data
     return SHA256(data).digest()

@@ -1,8 +1,4 @@
-"""Block cipher module (US1, FR1, FR2, FR15).
-
-Pure-Python AES-256 (FIPS 197) in CTR mode (NIST SP 800-38A) paired with
-Encrypt-then-MAC authentication and a thread-safe EncryptionWorker queue consumer.
-"""
+# AES-256-CTR + Encrypt-then-MAC block cipher and worker thread
 
 import hmac
 import secrets
@@ -17,7 +13,7 @@ SUPPORTED_AES_MODES = ("AES-CTR", "AES-EAX")
 
 
 def _derive_subkeys(key):
-    """Derive distinct 32-byte encryption and MAC subkeys from a 32-byte key."""
+    # Derive 32-byte encryption and MAC subkeys
     if not isinstance(key, (bytes, bytearray)):
         raise TypeError(f"AES-256 key must be bytes or bytearray, got {type(key).__name__}.")
     if len(key) != KEY_SIZE:
@@ -27,11 +23,7 @@ def _derive_subkeys(key):
 
 
 def encrypt(key, data, aad=b"", cipher="AES-EAX"):
-    """Encrypt ``data`` using pure-Python AES-256-CTR + Encrypt-then-MAC.
-
-    Returns a single authenticated blob: ``nonce (16B) || ciphertext || tag (32B)``.
-    Generates a fresh 16-byte CSPRNG nonce on every call.
-    """
+    # Encrypt data and return nonce || ciphertext || tag
     if cipher not in SUPPORTED_AES_MODES:
         raise ValueError(f"Unsupported cipher: {cipher}")
     if not isinstance(aad, (bytes, bytearray)):
@@ -44,10 +36,7 @@ def encrypt(key, data, aad=b"", cipher="AES-EAX"):
 
 
 def decrypt(key, blob, aad=b"", cipher="AES-EAX"):
-    """Verify Encrypt-then-MAC tag over ``(aad || nonce || ciphertext)`` and decrypt.
-
-    Raises ValueError if authentication fails or blob/key length is invalid.
-    """
+    # Verify MAC tag over (aad || nonce || ciphertext) and decrypt
     if cipher not in SUPPORTED_AES_MODES:
         raise ValueError(f"Unsupported cipher: {cipher}")
     if not isinstance(blob, (bytes, bytearray)):
@@ -63,7 +52,7 @@ def decrypt(key, blob, aad=b"", cipher="AES-EAX"):
     ciphertext = raw[NONCE_SIZE:-TAG_SIZE]
     tag = raw[-TAG_SIZE:]
 
-    # Verify MAC tag BEFORE decrypting (Encrypt-then-MAC)
+    # Verify MAC tag before decrypting
     expected_tag = hashing.hmac_tag(k_mac, bytes(aad) + nonce + ciphertext)
     if not hmac.compare_digest(tag, expected_tag):
         raise ValueError("Authentication failed: invalid tag, key, or AAD")
@@ -72,12 +61,7 @@ def decrypt(key, blob, aad=b"", cipher="AES-EAX"):
 
 
 class EncryptionWorker(threading.Thread):
-    """Pipeline stage: reads plaintext from ``in_q``, writes encrypted blobs to ``out_q``.
-
-    Calls stateless encryption per message (fresh 16-byte nonce every time),
-    forwards upstream exceptions, stops on a ``None`` sentinel, and forwards
-    ``None`` downstream.
-    """
+    # Worker thread that reads plaintext from in_q and writes encrypted blobs to out_q
 
     def __init__(self, in_q, out_q, key=None, cipher="AES-EAX", encrypt_fn=None):
         super().__init__(daemon=True)

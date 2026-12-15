@@ -1,13 +1,4 @@
-"""Standalone Multi-Device LAN Chat Server & Remote Client (separate from web_ui.py).
-
-Supports BOTH cross-device demo setups using the real pure-Python crypto & TCP sockets:
-  1. Two Laptops (True Remote TCP Client over Wi-Fi/LAN):
-       Device A (Server):  python -m secure_suite.lan_chat server --port 9000
-       Device B (Client):  python -m secure_suite.lan_chat client --ui-port 8091
-  2. Laptop + Phone/Tablet (No Python needed on phone):
-       Device A runs `server`, which also hosts a clean web chat client on
-       http://<LAN_IP>:8090 so any phone on the same Wi-Fi can open a chat window.
-"""
+# Multi-device LAN chat server and remote browser client
 
 from __future__ import annotations
 
@@ -32,7 +23,7 @@ from .secure_chat import ChatClient, ChatServer
 
 
 def _get_lan_ip() -> str:
-    """Return this machine's local Wi-Fi / LAN IPv4 address."""
+    # Return local LAN IPv4 address
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         s.connect(("8.8.8.8", 80))
@@ -44,7 +35,7 @@ def _get_lan_ip() -> str:
 
 
 class _ClientSlot:
-    """One browser tab's live ChatClient session (used by both remote laptop & phone portal)."""
+    # Holds one browser tab's live ChatClient session
 
     def __init__(self, download_dir: str) -> None:
         self.download_dir = download_dir
@@ -587,7 +578,7 @@ def _serve_client_portal(
 
 
 def run_lan_server(port: int = 9000, phone_port: int = 8090) -> None:
-    """Start the real TCP ChatServer on 0.0.0.0 + phone/browser chat portal on LAN."""
+    # Start TCP ChatServer and browser chat portal on LAN
     crypto.reset_auth_store()
     for user, pwd in (("zeyad", "zeyad_pass"), ("youssef", "youssef_pass"), ("omar", "omar_pass")):
         crypto.register(user, pwd)
@@ -633,7 +624,7 @@ def run_lan_server(port: int = 9000, phone_port: int = 8090) -> None:
 
 
 def run_remote_client(host: str = "", port: int = 9000, ui_port: int = 8091) -> None:
-    """Run a standalone local browser chat window that connects over TCP to a remote server."""
+    # Run local browser chat UI that connects over TCP to a remote server
     print(f"Remote Secure Chat Client UI running at http://127.0.0.1:{ui_port}")
     print("Enter the server's LAN IP, port, fingerprint, and your login in the browser.")
     print("Press Ctrl+C to stop.")

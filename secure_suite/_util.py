@@ -1,13 +1,6 @@
-"""Shared helpers for the hashing package."""
-
 
 def to_bytes(data, name="data"):
-    """Return `data` as bytes.
-
-    str                          -> UTF-8 encoded bytes (no Unicode normalization)
-    bytes / bytearray / memoryview -> bytes
-    anything else                -> TypeError
-    """
+    #Return data as bytes.
     if isinstance(data, bytes):
         return data
     if isinstance(data, str):

@@ -1,9 +1,4 @@
-"""Authentication module (US5, FR11, FR12, FR13).
-
-Salted pure-Python PBKDF2-HMAC-SHA256 password hashes, or self-signed RSA-PSS
-certificate login. Lock out after 5 failed attempts. Errors never say which
-credential was wrong.
-"""
+# Salted PBKDF2 password login and RSA-PSS certificate verification
 
 from __future__ import annotations
 
@@ -17,7 +12,7 @@ from . import hashing, public_key
 
 MAX_FAILED_LOGINS = 5
 
-# Pure-Python PBKDF2-HMAC-SHA256 parameters (tuned for responsive interactive login)
+# PBKDF2-HMAC-SHA256 parameters
 _PBKDF2_ITERATIONS = 1_000
 _PBKDF2_DKLEN = 32
 _SALT_LEN = 16
@@ -29,7 +24,7 @@ _FAILED_ATTEMPTS: dict[str, int] = {}
 
 
 def _hash_password(password: str, salt: bytes) -> bytes:
-    """Derive a 32-byte key from password and salt using pure-Python PBKDF2-HMAC-SHA256."""
+    # Derive 32-byte key from password and salt
     return hashing.pbkdf2_key(
         password.encode("utf-8"),
         salt,
@@ -39,13 +34,13 @@ def _hash_password(password: str, salt: bytes) -> bytes:
 
 
 def reset_auth_store() -> None:
-    """Clear in-memory users and lockout counters (used by tests and session resets)."""
+    # Clear in-memory users and lockout counters
     _USERS.clear()
     _FAILED_ATTEMPTS.clear()
 
 
 def register(username: str, password: str) -> None:
-    """Create a user with a salted, slow PBKDF2 password hash; never store plaintext."""
+    # Register user with a salted PBKDF2 password hash
     if not isinstance(username, str) or not username.strip():
         raise ValueError("Invalid registration credentials")
     if not isinstance(password, str) or not password:
@@ -60,17 +55,17 @@ def register(username: str, password: str) -> None:
 
 
 def failed_attempts(username: str) -> int:
-    """Return the current number of consecutive failed login attempts for username."""
+    # Return consecutive failed login attempts for username
     return _FAILED_ATTEMPTS.get(username, 0)
 
 
 def is_locked_out(username: str) -> bool:
-    """Return True if username has reached MAX_FAILED_LOGINS (5 failed attempts)."""
+    # Return True if username reached max failed logins
     return _FAILED_ATTEMPTS.get(username, 0) >= MAX_FAILED_LOGINS
 
 
 def login(username: str, password: str) -> bool:
-    """Password login with 5-attempt lockout and constant-time comparison."""
+    # Check password with 5-attempt lockout and constant-time compare
     if not isinstance(username, str) or not isinstance(password, str):
         return False
 
@@ -79,8 +74,7 @@ def login(username: str, password: str) -> bool:
 
     record = _USERS.get(username)
     if record is None:
-        # Constant-time mitigation: run PBKDF2 even for unknown users so response
-        # timing does not reveal whether the username or password was wrong.
+        # Run PBKDF2 even for unknown users to avoid timing leaks
         _hash_password(password, _DUMMY_SALT)
         _FAILED_ATTEMPTS[username] = _FAILED_ATTEMPTS.get(username, 0) + 1
         return False
@@ -97,7 +91,7 @@ def login(username: str, password: str) -> bool:
 
 
 def make_cert(name: str, private_key: bytes, public_key_bytes: bytes, valid_days: int) -> bytes:
-    """Build a self-signed certificate containing public key, name, and expiry."""
+    # Build a self-signed certificate with public key, name, and expiry
     if not isinstance(name, str) or not name.strip():
         raise ValueError("Certificate subject name must be non-empty")
     if valid_days <= 0:
@@ -123,7 +117,7 @@ def verify_cert(
     signature: bytes,
     verify_fn: Callable[[bytes, bytes, bytes], bool] | None = None,
 ) -> bool:
-    """Check certificate self-signature, expiry, and the signed challenge."""
+    # Verify certificate signature, expiry, and signed challenge
     verifier = verify_fn or public_key.verify
     try:
         if not isinstance(cert, (bytes, bytearray)):

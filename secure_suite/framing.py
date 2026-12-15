@@ -8,7 +8,7 @@ HEADER_SIZE = struct.calcsize(HEADER_FORMAT) # 9 bytes
 MAX_FRAME_SIZE = 1_048_576 # 1 MB - Safety limit
 
 class MessageType(IntEnum):
-    """Enumeration for message types."""
+    # Protocol frame message types
     Client_Hello = 0x01
     Server_Hello = 0x02
     Key_Exchange = 0x03

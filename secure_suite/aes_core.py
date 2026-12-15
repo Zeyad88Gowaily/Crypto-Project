@@ -1,6 +1,4 @@
 
-
-# AES-256 parameters per NIST FIPS 197
 BLOCK_SIZE = 16  # 128-bit block
 KEY_SIZE = 32    # 256-bit key
 NB = 4           # Number of columns in the State
@@ -29,14 +27,13 @@ S_BOX = (
 )
 
 # Round constants (NIST FIPS 197-upd1, Section 5.2, Table 5)
-# 1-indexed leading bytes of Rcon[j] = [rc, 0x00, 0x00, 0x00]; AES-256 uses RCON[1..7].
+# 1-indexed leading bytes of Rcon[j] = [rc, 0x00, 0x00, 0x00]; 
 RCON = (
-    0x00,  # unused placeholder for 1-based indexing (j = 1..10)
-    0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1B, 0x36,
+    0x00,  0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1B, 0x36,
 )
 
 # GF(2^8) MixColumns multiplication lookup tables (NIST FIPS 197-upd1, Sec. 4.2 & 5.1.3)
-# Modulus: m(x) = x^8 + x^4 + x^3 + x + 1 -> reduction byte 0x1B
+# Modulus: m(x) = x^8 + x^4 + x^3 + x + 1, reduction byte 0x1B
 GF_REDUCTION = 0x1B
 MUL2 = tuple(
     ((b << 1) ^ (GF_REDUCTION if b & 0x80 else 0)) & 0xFF
@@ -49,22 +46,9 @@ MUL3 = tuple(
 
 
 class AESBlockCipher:
-    """Pure-Python AES-256 forward block cipher.
-
-    Key expansion runs once in ``__init__``. ``encrypt_block`` is stateless
-    and thread-safe (no mutable state is stored on ``self``).
-    """
 
     def __init__(self, key):
-        """Initialize the cipher and expand the 256-bit key into 15 round keys.
 
-        Args:
-            key: 32-byte AES-256 key.
-
-        Raises:
-            TypeError: If ``key`` is not ``bytes`` or ``bytearray``.
-            ValueError: If ``len(key) != 32``.
-        """
         if not isinstance(key, (bytes, bytearray)):
             raise TypeError(f"AES-256 key must be bytes or bytearray, got {type(key).__name__}.")
         if len(key) != KEY_SIZE:
@@ -74,12 +58,12 @@ class AESBlockCipher:
 
     @staticmethod
     def _rot_word(word):
-        """Rotate a 32-bit word left by 8 bits (FIPS 197 Section 5.2)."""
+        #Rotate a 32-bit word left by 8 bits (FIPS 197 Section 5.2)
         return ((word << 8) | (word >> 24)) & 0xFFFFFFFF
 
     @staticmethod
     def _sub_word(word):
-        """Apply S-Box substitution to each byte of a 32-bit word."""
+        #Apply S-Box substitution to each byte of a 32-bit word.
         return (
             (S_BOX[(word >> 24) & 0xFF] << 24)
             | (S_BOX[(word >> 16) & 0xFF] << 16)
@@ -88,11 +72,8 @@ class AESBlockCipher:
         )
 
     def _key_expansion(self, key):
-        """Expand a 32-byte key into 15 round keys (60 32-bit words).
+        #Expand a 32-byte key into 15 round keys (60 32-bit words).
 
-        Includes the extra ``SubWord(temp)`` step when ``i % NK == 4``
-        as required by FIPS 197 Section 5.2 for AES-256.
-        """
         total_words = NB * (NR + 1)
         w = [0] * total_words
 
@@ -128,7 +109,7 @@ class AESBlockCipher:
 
     @staticmethod
     def _bytes_to_state(block):
-        """Convert a 16-byte block into a 4x4 column-major state matrix."""
+        #Convert a 16-byte block into a 4x4 column-major state matrix.
         return [
             [block[row + 4 * col] for col in range(NB)]
             for row in range(4)
@@ -136,7 +117,7 @@ class AESBlockCipher:
 
     @staticmethod
     def _state_to_bytes(state):
-        """Convert a 4x4 column-major state matrix back into 16 bytes."""
+        #Convert a 4x4 column-major state matrix back into 16 bytes
         return bytes(
             state[row][col]
             for col in range(NB)
@@ -145,7 +126,7 @@ class AESBlockCipher:
 
     @staticmethod
     def _sub_bytes(state):
-        """Apply the FIPS 197 forward S-Box to every byte in the state."""
+        # Apply forward S-Box to every byte in the state
         return [
             [S_BOX[byte] for byte in row]
             for row in state
@@ -153,7 +134,7 @@ class AESBlockCipher:
 
     @staticmethod
     def _shift_rows(state):
-        """Cyclically shift rows 0..3 left by 0, 1, 2, 3 bytes respectively."""
+        # Shift rows 0..3 left by 0, 1, 2, 3 bytes
         return [
             state[row][row:] + state[row][:row]
             for row in range(4)
@@ -161,7 +142,7 @@ class AESBlockCipher:
 
     @staticmethod
     def _mix_columns(state):
-        """Multiply each column by the FIPS 197 MDS matrix over GF(2^8)."""
+        # Multiply each column by the MixColumns matrix over GF(2^8)
         mixed = [[0] * NB for _ in range(4)]
         for col in range(NB):
             s0 = state[0][col]
@@ -176,25 +157,14 @@ class AESBlockCipher:
 
     @staticmethod
     def _add_round_key(state, round_key):
-        """XOR the 4x4 state matrix with the 16-byte round key."""
+        # XOR state with the 16-byte round key
         return [
             [state[row][col] ^ round_key[row + 4 * col] for col in range(NB)]
             for row in range(4)
         ]
 
     def encrypt_block(self, block):
-        """Encrypt a single 16-byte block using AES-256 (14 rounds).
-
-        Args:
-            block: Exactly 16 bytes of plaintext/counter input.
-
-        Returns:
-            Exactly 16 bytes of ciphertext/keystream output.
-
-        Raises:
-            TypeError: If ``block`` is not ``bytes`` or ``bytearray``.
-            ValueError: If ``len(block) != 16``.
-        """
+        # Encrypt a single 16-byte block using AES-256 (14 rounds)
         if not isinstance(block, (bytes, bytearray)):
             raise TypeError(f"AES block must be bytes or bytearray, got {type(block).__name__}.")
         if len(block) != BLOCK_SIZE:

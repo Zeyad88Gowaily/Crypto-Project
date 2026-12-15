@@ -1,1 +1,1 @@
-"""Secure Communication Suite (CSE461, Fall 2026)."""
+# Secure Communication Suite

@@ -314,7 +314,7 @@ def derive_keys(
     server_nonce: bytes,
     hashing=hashing,
 ) -> tuple[bytes, bytes]:
-    """Derive distinct 32-byte (enc_key, mac_key) using RFC 5869 HKDF-SHA-256."""
+    # Derive 32-byte (enc_key, mac_key) using HKDF-SHA-256
     parts = (secret, client_nonce, server_nonce)
     if any(not isinstance(part, (bytes, bytearray, memoryview)) for part in parts):
         raise TypeError("secret and nonces must be bytes-like")

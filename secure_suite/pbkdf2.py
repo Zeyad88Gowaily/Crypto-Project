@@ -1,14 +1,4 @@
-"""PBKDF2-HMAC-SHA256 (RFC 8018 / PKCS #5 v2.1) built on our own HMAC-SHA256.
-
-For each 32-byte output block i = 1, 2, ...
-    U1 = HMAC(P, S || INT32_BE(i))
-    Uj = HMAC(P, U(j-1))                  for j = 2..c
-    Ti = U1 xor U2 xor ... xor Uc
-DK = (T1 || T2 || ...) truncated to dklen bytes.
-
-`password` and `salt` may be bytes-like or str (str is encoded as UTF-8).
-Store the salt and iteration count next to every derived value.
-"""
+# PBKDF2-HMAC-SHA256 key derivation
 import struct
 
 from ._util import to_bytes
@@ -26,7 +16,7 @@ def _check_int(value, name, minimum):
 
 
 def pbkdf2_hmac_sha256(password, salt, iterations, dklen=_HLEN):
-    """Derive `dklen` bytes from `password` and `salt` using `iterations` rounds."""
+    # Derive dklen bytes from password and salt
     password = to_bytes(password, "password")
     salt = to_bytes(salt, "salt")
     _check_int(iterations, "iterations", 1)

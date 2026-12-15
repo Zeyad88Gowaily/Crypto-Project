@@ -1,8 +1,4 @@
-"""Unified real cryptography provider aggregating all pure-Python team modules.
-
-Replaces ``stubs.py`` across ``secure_chat.py``, ``pipeline.py``, ``main.py``,
-and ``web_ui.py`` once all individual modules are integrated.
-"""
+# Unified crypto provider re-exporting all module APIs
 
 from .auth import (
     MAX_FAILED_LOGINS,

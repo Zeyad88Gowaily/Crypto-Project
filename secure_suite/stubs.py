@@ -1,16 +1,4 @@
-"""Temporary crypto/auth stubs for networking development and testing.
-
-Matches the exact function signatures of:
-  - block_cipher.py (AES/DES)
-  - public_key.py   (RSA/ECC)
-  - hashing.py      (SHA-256/MD5/HMAC)
-  - auth.py         (register/login/certs)
-  - key_management.py (KeyStore, new_session_key, derive_keys)
-
-NOT cryptographically secure — used only so networking, handshake FSM,
-chat, and file transfer can be built and tested before the real modules
-are integrated.
-"""
+# Insecure crypto/auth stubs for networking tests
 
 from __future__ import annotations
 
@@ -21,10 +9,10 @@ import os
 import time
 
 
-# 1. Hashing stubs (matches hashing.py)
+# Hashing stubs
 
 def digest(data: bytes, algo: str = "SHA-256") -> bytes:
-    """Return SHA-256 (default) or MD5 digest of data."""
+    # Return SHA-256 or MD5 digest of data
     if algo == "SHA-256":
         return hashlib.sha256(data).digest()
     if algo == "MD5":
@@ -33,34 +21,30 @@ def digest(data: bytes, algo: str = "SHA-256") -> bytes:
 
 
 def hmac_tag(key: bytes, data: bytes) -> bytes:
-    """Return HMAC-SHA-256 of data under key."""
+    # Return HMAC-SHA-256 of data under key
     return hmac.new(key, data, hashlib.sha256).digest()
 
 
 def pbkdf2_key(password: bytes, salt: bytes, key_length: int = 32, iterations: int = 600_000) -> bytes:
-    """Stub PBKDF2-HMAC-SHA-256 using stdlib hashlib."""
+    # Stub PBKDF2-HMAC-SHA-256 using stdlib hashlib
     return hashlib.pbkdf2_hmac("sha256", bytes(password), bytes(salt), iterations, dklen=key_length)
 
 
 def verify_digest(data: bytes, expected: bytes, algo: str = "SHA-256") -> bool:
-    """Constant-time digest comparison."""
+    # Constant-time digest comparison
     return hmac.compare_digest(digest(data, algo), expected)
 
 
-# 2. Block cipher stubs (matches block_cipher.py)
+# Block cipher stubs
 
 def encrypt(key: bytes, data: bytes, aad: bytes = b"", cipher: str = "AES-EAX") -> bytes:
-    """Stub authenticated encryption: prepends a 32-byte HMAC tag over (aad || data).
-
-    Detects wrong key, modified ciphertext, or modified AAD (type/seq),
-    just like real AES-EAX.
-    """
+    # Prepend a 32-byte HMAC tag over (aad || data)
     tag = hmac_tag(key, aad + data)
     return tag + data
 
 
 def decrypt(key: bytes, blob: bytes, aad: bytes = b"", cipher: str = "AES-EAX") -> bytes:
-    """Stub authenticated decryption; raises ValueError if tag verification fails."""
+    # Verify tag and return data, or raise ValueError
     if len(blob) < 32:
         raise ValueError("Ciphertext blob too short")
     tag, data = blob[:32], blob[32:]
@@ -70,13 +54,13 @@ def decrypt(key: bytes, blob: bytes, aad: bytes = b"", cipher: str = "AES-EAX") 
     return data
 
 
-# 3. Public-key stubs (matches public_key.py)
+# Public-key stubs
 
 _WRAP_PREFIX = b"STUB_WRAPPED:"
 
 
 def generate_keypair(kind: str = "RSA") -> tuple[bytes, bytes]:
-    """Return a fake (private_key, public_key) byte pair."""
+    # Return a fake (private_key, public_key) byte pair
     if kind not in ("RSA", "ECC"):
         raise ValueError(f"Unsupported public key kind: {kind}")
     private_key = os.urandom(32)
@@ -85,35 +69,35 @@ def generate_keypair(kind: str = "RSA") -> tuple[bytes, bytes]:
 
 
 def wrap_key(public_key: bytes, session_key: bytes) -> bytes:
-    """Stub key wrap (reversible by unwrap_key)."""
+    # Stub key wrap
     return _WRAP_PREFIX + session_key
 
 
 def unwrap_key(private_key: bytes, wrapped: bytes) -> bytes:
-    """Stub key unwrap; raises ValueError if malformed."""
+    # Stub key unwrap
     if not wrapped.startswith(_WRAP_PREFIX):
         raise ValueError("Invalid wrapped key")
     return wrapped[len(_WRAP_PREFIX):]
 
 
 def sign(private_key: bytes, message: bytes) -> bytes:
-    """Stub signature using HMAC under the derived public_key."""
+    # Stub signature using HMAC under derived public_key
     public_key = digest(private_key)
     return hmac_tag(public_key, message)
 
 
 def verify(public_key: bytes, message: bytes, signature: bytes) -> bool:
-    """Verify stub signature; returns False on failure and never raises."""
+    # Verify stub signature; return False on failure
     if not isinstance(public_key, (bytes, bytearray)) or not isinstance(signature, (bytes, bytearray)):
         return False
     expected = hmac_tag(bytes(public_key), message)
     return hmac.compare_digest(expected, bytes(signature))
 
 
-# 4. Key management stubs (matches key_management.py)
+# Key management stubs
 
 class KeyStore:
-    """In-memory stub KeyStore that wipes session keys on end_session()."""
+    # In-memory stub KeyStore that zeroes session keys on end_session()
 
     def __init__(self, path: str = ":memory:"):
         self.path = path
@@ -137,7 +121,7 @@ class KeyStore:
         return bytes(self._sessions[session_id])
 
     def end_session(self, session_id: str) -> None:
-        """Overwrite session key bytes with zeros and remove from memory."""
+        # Overwrite session key bytes with zeros and remove from memory
         buf = self._sessions.pop(session_id, None)
         if buf is not None:
             for i in range(len(buf)):
@@ -145,19 +129,19 @@ class KeyStore:
 
 
 def new_session_key(length: int = 32) -> bytes:
-    """Generate a random session key from the OS CSPRNG."""
+    # Generate a random session key
     return os.urandom(length)
 
 
 def derive_keys(secret: bytes, client_nonce: bytes, server_nonce: bytes) -> tuple[bytes, bytes]:
-    """Derive distinct (encryption_key, mac_key) from secret and both nonces."""
+    # Derive (encryption_key, mac_key) from secret and nonces
     material = secret + client_nonce + server_nonce
     enc_key = digest(material + b"enc")
     mac_key = digest(material + b"mac")
     return enc_key, mac_key
 
 
-# 5. Auth stubs (matches auth.py)
+# Auth stubs
 
 MAX_FAILED_LOGINS = 5
 _USERS: dict[str, str] = {}
@@ -165,29 +149,29 @@ _FAILED_ATTEMPTS: dict[str, int] = {}
 
 
 def reset_auth_store() -> None:
-    """Helper for unit tests to clear in-memory users and lockout counters."""
+    # Clear in-memory users and lockout counters
     _USERS.clear()
     _FAILED_ATTEMPTS.clear()
 
 
 def register(username: str, password: str) -> None:
-    """Register a user in the in-memory stub store."""
+    # Register a user in the stub store
     _USERS[username] = password
     _FAILED_ATTEMPTS[username] = 0
 
 
 def failed_attempts(username: str) -> int:
-    """Return the current number of consecutive failed login attempts for username."""
+    # Return consecutive failed login attempts for username
     return _FAILED_ATTEMPTS.get(username, 0)
 
 
 def is_locked_out(username: str) -> bool:
-    """Return True if username has reached MAX_FAILED_LOGINS."""
+    # Return True if username reached MAX_FAILED_LOGINS
     return _FAILED_ATTEMPTS.get(username, 0) >= MAX_FAILED_LOGINS
 
 
 def login(username: str, password: str) -> bool:
-    """Constant-time password check with 5-attempt lockout."""
+    # Constant-time password check with 5-attempt lockout
     if _FAILED_ATTEMPTS.get(username, 0) >= MAX_FAILED_LOGINS:
         return False
     stored = _USERS.get(username)
@@ -199,7 +183,7 @@ def login(username: str, password: str) -> bool:
 
 
 def make_cert(name: str, private_key: bytes, public_key: bytes, valid_days: int) -> bytes:
-    """Build a stub self-signed JSON certificate."""
+    # Build a stub self-signed JSON certificate
     body = {
         "name": name,
         "public_key": public_key.hex(),
@@ -212,7 +196,7 @@ def make_cert(name: str, private_key: bytes, public_key: bytes, valid_days: int)
 
 
 def verify_cert(cert: bytes, challenge: bytes, signature: bytes) -> bool:
-    """Verify stub certificate self-signature, expiry, and signed challenge."""
+    # Verify stub certificate signature, expiry, and signed challenge
     try:
         parsed = json.loads(cert.decode("utf-8"))
         body = parsed["body"]

@@ -1,8 +1,4 @@
-"""Worker-thread pipelines joined by queues (FR13, FR15, NFR3).
-
-Send: hash -> encrypt -> sign.  Receive: verify -> decrypt -> check hash.
-Every stage stops on a None sentinel and passes it on.
-"""
+# Threaded send/receive worker pipelines joined by queues
 
 from __future__ import annotations
 
@@ -16,7 +12,7 @@ from .config import SuiteConfig
 
 
 class SendPipeline:
-    """3-stage threaded send pipeline: hash -> encrypt -> sign."""
+    # 3-stage threaded send pipeline: hash -> encrypt -> sign
 
     def __init__(self, config: SuiteConfig, keys: dict, crypto=crypto_provider):
         self.config = config
@@ -43,7 +39,7 @@ class SendPipeline:
             w.start()
 
     def submit(self, user: str, message: bytes) -> None:
-        """Accept a message only for authenticated users (FR13)."""
+        # Queue message only if user is authenticated
         allowed = self.keys.get("authenticated_users")
         if allowed is not None and user not in allowed:
             raise PermissionError(f"Unauthenticated user rejected: {user}")
@@ -52,14 +48,14 @@ class SendPipeline:
         self._q_in.put((user, message))
 
     def get(self) -> bytes:
-        """Block on the output queue and return the signed, encrypted frame."""
+        # Block until the next signed, encrypted frame is ready
         item = self._q_out.get()
         if isinstance(item, Exception):
             raise item
         return item
 
     def shutdown(self) -> None:
-        """Send None sentinel and join all worker threads."""
+        # Stop and join all worker threads
         self._q_in.put(None)
         for w in self._workers:
             w.join(timeout=2.0)
@@ -72,7 +68,6 @@ class SendPipeline:
                 return
             try:
                 user, message = item
-                # INTEGRATION: stubs.digest -> hashing.digest
                 msg_hash = self.crypto.digest(message, algo=self.config.hash_algo)
                 packed = json.dumps({
                     "user": user,
@@ -93,7 +88,6 @@ class SendPipeline:
                 self._q_out.put(item)
                 continue
             try:
-                # INTEGRATION: stubs.sign -> public_key.sign
                 sig = self.crypto.sign(self.keys["sign_private_key"], item)
                 frame = json.dumps({
                     "blob": item.hex(),
@@ -105,7 +99,7 @@ class SendPipeline:
 
 
 class ReceivePipeline:
-    """3-stage threaded receive pipeline: verify -> decrypt -> check hash."""
+    # 3-stage threaded receive pipeline: verify -> decrypt -> check hash
 
     def __init__(self, config: SuiteConfig, keys: dict, crypto=crypto_provider):
         self.config = config
@@ -126,18 +120,18 @@ class ReceivePipeline:
             w.start()
 
     def submit(self, frame: bytes) -> None:
-        """Queue a received frame for verification, decryption, and hash check."""
+        # Queue received frame for verification and decryption
         self._q_in.put(frame)
 
     def get(self) -> bytes:
-        """Return plaintext, or raise ValueError if the message is flagged as tampered."""
+        # Return verified plaintext or raise ValueError if tampered
         item = self._q_out.get()
         if isinstance(item, Exception):
             raise item
         return item
 
     def shutdown(self) -> None:
-        """Send None sentinel and join all worker threads."""
+        # Stop and join all worker threads
         self._q_in.put(None)
         for w in self._workers:
             w.join(timeout=2.0)
@@ -152,7 +146,6 @@ class ReceivePipeline:
                 parsed = json.loads(item.decode("utf-8"))
                 blob = bytes.fromhex(parsed["blob"])
                 sig = bytes.fromhex(parsed["sig"])
-                # INTEGRATION: stubs.verify -> public_key.verify
                 if not self.crypto.verify(self.keys["verify_public_key"], blob, sig):
                     self._q_verified.put(ValueError("Tampered frame: invalid signature"))
                 else:
@@ -170,7 +163,6 @@ class ReceivePipeline:
                 self._q_decrypted.put(item)
                 continue
             try:
-                # INTEGRATION: stubs.decrypt -> block_cipher.decrypt
                 plaintext_envelope = self.crypto.decrypt(
                     self.keys["enc_key"],
                     item,
@@ -193,7 +185,6 @@ class ReceivePipeline:
                 envelope = json.loads(item.decode("utf-8"))
                 message = bytes.fromhex(envelope["msg"])
                 expected = bytes.fromhex(envelope["digest"])
-                # INTEGRATION: stubs.verify_digest -> hashing.verify_digest
                 if not self.crypto.verify_digest(message, expected, algo=self.config.hash_algo):
                     self._q_out.put(ValueError("Tampered frame: digest mismatch"))
                 else:

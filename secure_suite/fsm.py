@@ -7,7 +7,7 @@ from .config import MAX_FAILED_LOGINS # Max is 5
 class ProtocolError(Exception):
     pass
 
-# STATE PATTERN 
+# Connection state machine
 class State(ABC):
     is_encrypted: bool = False
     
@@ -50,18 +50,18 @@ class ConnectionFSM:
         if self.is_closed():
             raise ProtocolError("Connection is already closed.")
         
-        # Replay or out of order frame       
+        # Reject replayed or out-of-order frames
         if sequence_number != self.rx_seq:
             self.close(reason=f"Sequence number mismatch. Expected {self.rx_seq}, got {sequence_number}.")
             raise ProtocolError(f"Sequence number mismatch. Expected {self.rx_seq}, got {sequence_number}.")
         self.rx_seq += 1
         
-        # Close OR Error Msgs
+        # Handle close or error frames
         if message_type in (MessageType.MSG_CLOSE, MessageType.MSG_ERROR):
             self.close(reason=f"Received {message_type.name}.")
             return self.state
         
-        # Delegate to the current state for handling the message
+        # Delegate message handling to the current state
         try: 
             new_state = self.state.handle_message(self, message_type, sequence_number, payload)
             if new_state is not None:
@@ -98,7 +98,7 @@ class HelloState(State):
   
   
 class KeyExchangeState(State):
-    is_encrypted: bool = False # It is false because the key exchange is not yet complete, so messages are not encrypted yet.
+    is_encrypted: bool = False  # key exchange not complete yet
     
     def handle_message(self, fsm: ConnectionFSM, message_type: MessageType, sequence_number: int, payload: bytes) -> 'State':
         raise ProtocolError(f"Unexpected message type {message_type} in KEY_EXCHANGE state for role {fsm.role}.")     
@@ -123,7 +123,7 @@ class AuthenticatingState(State):
             fsm.failed_auth_attempts += 1
             
             if fsm.failed_auth_attempts < MAX_FAILED_LOGINS:
-                return AwaitAuthState()  # Retry allowed (< 5 attempts)
+                return AwaitAuthState()  # retry allowed (< 5 attempts)
             return ClosedState("AUTH_DENIED (max attempts reached)")
         
         raise ProtocolError(f"Unexpected {message_type.name} in AuthenticatingState ({fsm.role})")
@@ -143,7 +143,7 @@ class AuthenticatedState(State):
     def handle_message(self, fsm: ConnectionFSM, message_type: MessageType, sequence_number: int, payload: bytes) -> 'State':
         if message_type not in self._ALLOWED_MSGS:
             raise ProtocolError(f"Unexpected message type {message_type} in AUTHENTICATED state.")
-        return self  # Stay in the same state
+        return self  # stay in authenticated state
 
 class ClosedState(State):
     is_encrypted: bool = False

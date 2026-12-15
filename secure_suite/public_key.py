@@ -1,8 +1,4 @@
-"""RSA public-key operations implemented from scratch in pure Python (US2, FR3, FR4, FR5).
-
-Implements RSA-2048 key generation (Miller-Rabin), RFC 8017 RSAES-OAEP key wrapping,
-and RFC 8017 RSASSA-PSS signatures using serialized ``bytes`` keys.
-"""
+# RSA-2048 keygen, OAEP key wrapping, and PSS signatures
 
 from __future__ import annotations
 
@@ -37,7 +33,7 @@ def _xor_bytes(a: bytes, b: bytes) -> bytes:
 
 
 def _mgf1(seed: bytes, mask_len: int) -> bytes:
-    """Mask Generation Function 1 (RFC 8017 Section B.2.1) backed by SHA-256."""
+    # Mask Generation Function 1 (SHA-256)
     if mask_len < 0:
         raise ValueError("mask_len must be non-negative")
     out = bytearray()
@@ -111,7 +107,7 @@ def _parse_private_key(key_bytes: bytes) -> tuple[int, int, int, int | None, int
 
 
 def _rsa_private_op(c: int, n: int, d: int, p: int | None, q: int | None) -> int:
-    """Compute c^d mod n (using Garner's CRT when p and q are available)."""
+    # Compute c^d mod n using CRT when p and q are present
     if p is not None and q is not None:
         dp = d % (p - 1)
         dq = d % (q - 1)
@@ -124,7 +120,7 @@ def _rsa_private_op(c: int, n: int, d: int, p: int | None, q: int | None) -> int
 
 
 def _is_probable_prime(candidate: int, rounds: int = _MILLER_RABIN_ROUNDS) -> bool:
-    """Test primality with small-prime division followed by Miller-Rabin."""
+    # Test primality with small primes and Miller-Rabin
     if candidate < 2:
         return False
 
@@ -157,7 +153,7 @@ def _is_probable_prime(candidate: int, rounds: int = _MILLER_RABIN_ROUNDS) -> bo
 
 
 def _generate_prime(bits: int) -> int:
-    """Generate an odd probable prime with exactly ``bits`` bits."""
+    # Generate an odd probable prime of the given bit length
     while True:
         candidate = secrets.randbits(bits) | (1 << (bits - 1)) | 1
         if (
@@ -168,7 +164,7 @@ def _generate_prime(bits: int) -> int:
 
 
 def generate_keypair(kind: str = "RSA") -> tuple[bytes, bytes]:
-    """Return an RSA-2048 ``(private_key, public_key)`` pair serialized as ``bytes``."""
+    # Return RSA-2048 (private_key, public_key) serialized as bytes
     if kind != "RSA":
         raise ValueError("Only RSA key generation is supported")
 
@@ -198,7 +194,7 @@ def generate_keypair(kind: str = "RSA") -> tuple[bytes, bytes]:
 
 
 def wrap_key(public_key: bytes, session_key: bytes) -> bytes:
-    """Wrap a session key with pure-Python RSAES-OAEP (SHA-256 + MGF1)."""
+    # Wrap session key with RSAES-OAEP (SHA-256 + MGF1)
     if not isinstance(session_key, (bytes, bytearray, memoryview)):
         raise TypeError("session_key must be bytes-like")
     msg = bytes(session_key)
@@ -224,7 +220,7 @@ def wrap_key(public_key: bytes, session_key: bytes) -> bytes:
 
 
 def unwrap_key(private_key: bytes, wrapped: bytes) -> bytes:
-    """Recover a session key wrapped with :func:`wrap_key` (RFC 8017 RSAES-OAEP)."""
+    # Unwrap session key encrypted with wrap_key
     if not isinstance(wrapped, (bytes, bytearray, memoryview)):
         raise TypeError("wrapped must be bytes-like")
     wrapped_bytes = bytes(wrapped)
@@ -273,7 +269,7 @@ def unwrap_key(private_key: bytes, wrapped: bytes) -> bytes:
 
 
 def sign(private_key: bytes, message: bytes) -> bytes:
-    """Sign a message with pure-Python RSASSA-PSS (SHA-256 + MGF1)."""
+    # Sign message with RSASSA-PSS (SHA-256 + MGF1)
     if not isinstance(message, (bytes, bytearray, memoryview)):
         raise TypeError("message must be bytes-like")
     msg = bytes(message)
@@ -302,7 +298,7 @@ def sign(private_key: bytes, message: bytes) -> bytes:
 
 
 def verify(public_key: bytes, message: bytes, signature: bytes) -> bool:
-    """Return whether a pure-Python RSASSA-PSS signature is valid; fail closed on errors."""
+    # Verify RSASSA-PSS signature, returning False on any error
     if not isinstance(message, (bytes, bytearray, memoryview)) or not isinstance(
         signature, (bytes, bytearray, memoryview)
     ):

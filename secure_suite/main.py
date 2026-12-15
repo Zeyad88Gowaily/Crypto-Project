@@ -1,4 +1,4 @@
-"""CLI menu and --demo mode (NFR6)."""
+# CLI menu and demo runner
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ def _wait_for_port(server: ChatServer, timeout: float = 2.0) -> int:
 
 
 def _client_chat_loop(client: ChatClient) -> None:
-    """Interactive REPL once a ChatClient is authenticated."""
+    # Interactive chat loop after authentication
     stop_rx = threading.Event()
 
     def _receiver() -> None:
@@ -84,16 +84,16 @@ def _client_chat_loop(client: ChatClient) -> None:
 
 
 def run_demo() -> None:
-    """Run the whole flow (register, login, handshake, chat, file) in one command."""
+    # Run register, login, handshake, chat, and file transfer demo
     print("=== Secure Communication Suite Demo ===")
     crypto.reset_auth_store()
 
-    # 1. Register users
+    # Register demo users
     crypto.register("alice", "alice_pass")
     crypto.register("bob", "bob_pass")
     print("[1/6] Registered users: alice, bob")
 
-    # 2. Start TCP server
+    # Start TCP server
     server = ChatServer(host="127.0.0.1", port=0, crypto=crypto)
     server_thread = threading.Thread(target=server.start, daemon=True)
     server_thread.start()
@@ -112,23 +112,23 @@ def run_demo() -> None:
         bob = ChatClient("127.0.0.1", port, server.fingerprint, crypto=crypto, download_dir=download_dir)
 
         try:
-            # 3. Handshake & login
+            # Handshake & login
             assert alice.connect("alice", "alice_pass"), "Alice login failed"
             assert bob.connect("bob", "bob_pass"), "Bob login failed"
             print("[3/6] Alice and Bob completed handshake, fingerprint pin check, and encrypted login")
 
-            # 4. Encrypted chat
+            # Encrypted chat
             alice.send("Hi Bob, this channel is encrypted!", to="bob")
             print(f"[4/6] Bob received -> {bob.receive()}")
 
-            # 5. Encrypted file transfer
+            # Encrypted file transfer
             alice.send_file(demo_file, to="bob")
             print(f"[5/6] File transfer -> {bob.receive()}")
             print(f"      {bob.receive()}")
             print(f"      {bob.receive()}")
             print(f"      Alice got -> {alice.receive()}")
         finally:
-            # 6. Clean shutdown & key wipe
+            # Clean shutdown & key wipe
             alice.close()
             bob.close()
             server.stop()
@@ -137,7 +137,7 @@ def run_demo() -> None:
 
 
 def run_menu() -> None:
-    """Interactive CLI menu loop."""
+    # Interactive CLI menu loop
     server: ChatServer | None = None
     server_thread: threading.Thread | None = None
 
@@ -209,7 +209,7 @@ def run_menu() -> None:
 
 
 def main() -> None:
-    """Parse arguments and dispatch to run_menu or run_demo."""
+    # Parse CLI flags and run menu or demo
     parser = argparse.ArgumentParser(description="Secure Communication Suite CLI")
     parser.add_argument(
         "--demo",

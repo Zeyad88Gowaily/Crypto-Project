@@ -1,7 +1,4 @@
-"""Algorithm selection and defaults (FR1, FR3, FR6, FR12, FR16).
-
-Defaults are the secure ones. DES and MD5 require an explicit opt-in flag.
-"""
+# Algorithm selection and config validation
 
 from dataclasses import dataclass
 import warnings
@@ -16,7 +13,7 @@ MAX_FAILED_LOGINS = 5
 
 @dataclass
 class SuiteConfig:
-    """Selected algorithms for one suite instance."""
+    # Selected algorithms for one suite instance
 
     cipher: str = "AES-EAX"
     aes_key_bits: int = 256
@@ -28,7 +25,7 @@ class SuiteConfig:
 
 
 def warn_if_weak(config: SuiteConfig) -> None:
-    """Show the DES/MD5 warning (FR16)."""
+    # Warn when DES or MD5 is selected
     weak = []
     if config.cipher == "DES":
         weak.append("DES (56-bit broken block cipher)")
@@ -41,7 +38,7 @@ def warn_if_weak(config: SuiteConfig) -> None:
 
 
 def validate(config: SuiteConfig) -> None:
-    """Raise ValueError for unsupported choices; warn if DES or MD5 selected."""
+    # Validate config options and warn on weak algorithms
     if config.cipher not in SYMMETRIC_CIPHERS:
         raise ValueError(f"Unsupported symmetric cipher: {config.cipher}")
     if config.public_key not in PUBLIC_KEY_KINDS:

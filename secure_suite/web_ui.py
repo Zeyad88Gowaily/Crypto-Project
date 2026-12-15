@@ -1,13 +1,4 @@
-"""Fully Reactive Visual Simulator & Live Dashboard for the Secure Communication Suite.
-
-Drives the REAL ChatServer, ChatClient, framing.py, fsm.py, and pure-Python crypto modules
-over live localhost TCP sockets with instant Server-Sent Events (SSE) push updates,
-real file upload/download, per-user live cards, animated packet flow, and attack simulation.
-Zero external dependencies — works 100% offline!
-
-Run:
-    python -m secure_suite.web_ui
-"""
+# Web simulator and dashboard for the secure communication suite (run: python -m secure_suite.web_ui)
 
 from __future__ import annotations
 
@@ -44,7 +35,7 @@ def _get_lan_ip() -> str:
 
 
 class SimulationController:
-    """Manages a live ChatServer, dynamic users, ChatClients, real files, and SSE subscribers."""
+    # Manages live ChatServer, clients, files, and SSE subscribers
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
@@ -67,13 +58,13 @@ class SimulationController:
         self.reset()
 
     def _prewarm_rsa(self) -> None:
-        """Generate the 2048-bit RSA keypair once in background so Start Server / Quick Demo is instant."""
+        # Pre-generate 2048-bit RSA keypair in background for faster startup
         try:
             self._demo_rsa_pair = crypto.generate_keypair("RSA")
         finally:
             self._rsa_ready.set()
 
-    # ---- Instant Reactive SSE Pub/Sub ----
+    # SSE pub/sub
 
     def subscribe(self) -> queue.Queue:
         q: queue.Queue = queue.Queue(maxsize=50)
@@ -126,7 +117,7 @@ class SimulationController:
                 self.events = self.events[-100:]
         self._broadcast_state()
 
-    # ---- Server & User Lifecycle ----
+    # Server & user lifecycle
 
     def reset(self) -> dict:
         self.stop_server(quiet=True)
@@ -154,7 +145,7 @@ class SimulationController:
             return {"ok": True, "state": self.get_state()}
         self._rsa_ready.wait(timeout=10.0)
         if self._demo_rsa_pair is not None:
-            # Reuse pre-warmed RSA-2048 keypair so server startup is instant (0 ms wait)
+            # Reuse pre-warmed RSA-2048 keypair for instant startup
             priv, pub = self._demo_rsa_pair
             class _FastCrypto:
                 def __getattr__(self, name):
@@ -549,7 +540,7 @@ class SimulationController:
             crypto.register(demo_user, "real_secret_pass")
             for attempt in range(1, 6):
                 crypto.login(demo_user, f"wrong_guess_{attempt}")
-            # 6th attempt uses the CORRECT password — must still be rejected!
+            # Sixth attempt uses the right password and should still be rejected
             sixth_ok = crypto.login(demo_user, "real_secret_pass")
             with self.lock:
                 self.last_handshake = {
@@ -588,7 +579,7 @@ class SimulationController:
         hash_algo: str = "SHA-256",
         allow_weak: bool = False,
     ) -> dict:
-        """Run a real message through SendPipeline -> ReceivePipeline and return stage telemetry."""
+        # Run a message through SendPipeline -> ReceivePipeline and return stage telemetry
         weak_selected = (cipher == "DES") or (hash_algo == "MD5")
         if weak_selected and not allow_weak:
             err = f"FR16 BLOCKED: Weak algorithm selected ({cipher} / {hash_algo}). Check 'Allow Weak' opt-in flag to override."
@@ -695,7 +686,7 @@ class SimulationController:
         return self._demo_rsa_pair
 
     def run_crypto_walkthrough(self, module: str, text: str = "Hello CSE461!", fresh_rsa: bool = False) -> dict:
-        """Execute a live visual step-by-step walkthrough of any real crypto module."""
+        # Run step-by-step walkthrough of a crypto module
         raw = (text or "Hello CSE461!").encode("utf-8")
 
         if module == "aes":
