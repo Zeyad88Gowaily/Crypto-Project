@@ -49,7 +49,17 @@ class SimulationController:
         self.events: list[dict] = []
         self._event_id = 0
         self._subscribers: list[queue.Queue] = []
+        self._demo_rsa_pair: tuple[bytes, bytes] | None = None
+        self._rsa_ready = threading.Event()
+        threading.Thread(target=self._prewarm_rsa, daemon=True).start()
         self.reset()
+
+    def _prewarm_rsa(self) -> None:
+        """Generate the 2048-bit RSA keypair once in background so Start Server / Quick Demo is instant."""
+        try:
+            self._demo_rsa_pair = crypto.generate_keypair("RSA")
+        finally:
+            self._rsa_ready.set()
 
     # ---- Instant Reactive SSE Pub/Sub ----
 
@@ -130,7 +140,19 @@ class SimulationController:
     def start_server(self) -> dict:
         if self.server is not None:
             return {"ok": True, "state": self.get_state()}
-        self.server = ChatServer(host="127.0.0.1", port=0, crypto=crypto)
+        self._rsa_ready.wait(timeout=10.0)
+        if self._demo_rsa_pair is not None:
+            # Reuse pre-warmed RSA-2048 keypair so server startup is instant (0 ms wait)
+            priv, pub = self._demo_rsa_pair
+            class _FastCrypto:
+                def __getattr__(self, name):
+                    return getattr(crypto, name)
+                @staticmethod
+                def generate_keypair(kind: str = "RSA"):
+                    return priv, pub
+            self.server = ChatServer(host="127.0.0.1", port=0, crypto=_FastCrypto())
+        else:
+            self.server = ChatServer(host="127.0.0.1", port=0, crypto=crypto)
         self.server_thread = threading.Thread(target=self.server.start, daemon=True)
         self.server_thread.start()
 
@@ -652,6 +674,141 @@ class SimulationController:
             sender.shutdown()
             receiver.shutdown()
 
+    def _get_demo_rsa_pair(self, fresh: bool = False) -> tuple[bytes, bytes]:
+        if fresh or self._demo_rsa_pair is None:
+            if not fresh and self.server is not None:
+                self._demo_rsa_pair = (self.server.private_key, self.server.public_key)
+            else:
+                self._demo_rsa_pair = crypto.generate_keypair("RSA")
+        return self._demo_rsa_pair
+
+    def run_crypto_walkthrough(self, module: str, text: str = "Hello CSE461!", fresh_rsa: bool = False) -> dict:
+        """Execute a live visual step-by-step walkthrough of any real crypto module."""
+        raw = (text or "Hello CSE461!").encode("utf-8")
+
+        if module == "aes":
+            key = crypto.new_session_key(32)
+            aad = b"header:type=0x07,seq=1"
+            blob = crypto.encrypt(key, raw, aad=aad, cipher="AES-EAX")
+            nonce = blob[:16]
+            ciphertext = blob[16:-32]
+            tag = blob[-32:]
+            recovered = crypto.decrypt(key, blob, aad=aad, cipher="AES-EAX")
+            # Prove tamper detection on 1 flipped byte
+            tampered = bytearray(blob)
+            tampered[16] ^= 0xFF
+            tamper_caught = False
+            try:
+                crypto.decrypt(key, bytes(tampered), aad=aad, cipher="AES-EAX")
+            except ValueError:
+                tamper_caught = True
+            return {
+                "ok": True,
+                "module": "AES-256-CTR + Encrypt-then-MAC (block_cipher.py)",
+                "steps": [
+                    {"title": "1. Input & 256-bit Master Key", "badge": "32 BYTES", "detail": f"Plaintext: \"{text}\" ({len(raw)}B)\nMaster Key: {key.hex()[:32]}...\nSubkeys derived: K_enc (CTR) + K_mac (HMAC)"},
+                    {"title": "2. Fresh Random Nonce + AES-CTR", "badge": "16B NONCE", "detail": f"Nonce (used once): {nonce.hex()}\nCiphertext ({len(ciphertext)}B): {ciphertext.hex()}"},
+                    {"title": "3. Encrypt-then-MAC Auth Tag", "badge": "32B HMAC", "detail": f"AAD: {aad.decode()}\nHMAC-SHA-256 Tag: {tag.hex()[:40]}...\nWire Blob = Nonce || Ciphertext || Tag ({len(blob)}B)"},
+                    {"title": "4. Verify Tag & Decrypt", "badge": "VERIFIED", "detail": f"Recovered Plaintext: \"{recovered.decode('utf-8', errors='replace')}\"\n1-Byte Tamper Test Caught: {tamper_caught} (ValueError raised before decrypting!)"},
+                ],
+            }
+
+        if module == "rsa":
+            t0 = time.perf_counter()
+            priv, pub = self._get_demo_rsa_pair(fresh=fresh_rsa)
+            gen_ms = int((time.perf_counter() - t0) * 1000)
+            pub_fp = crypto.digest(pub).hex()
+            secret = crypto.new_session_key(32)
+            wrapped = crypto.wrap_key(pub, secret)
+            unwrapped = crypto.unwrap_key(priv, wrapped)
+            sig = crypto.sign(priv, raw)
+            sig_ok = crypto.verify(pub, raw, sig)
+            sig_tampered_ok = crypto.verify(pub, raw + b"!", sig)
+            return {
+                "ok": True,
+                "module": "RSA-2048 OAEP & PSS (public_key.py)",
+                "steps": [
+                    {"title": "1. RSA-2048 Keypair (Miller-Rabin)", "badge": f"{gen_ms} ms", "detail": f"Public Key Size: {len(pub)}B (JSON modulus n + e=65537)\nPinned SHA-256 Fingerprint: {pub_fp[:40]}..."},
+                    {"title": "2. RSAES-OAEP Key Wrapping", "badge": "256B BLOCK", "detail": f"32B Random Secret: {secret.hex()[:32]}...\nOAEP Wrapped ({len(wrapped)}B): {wrapped.hex()[:40]}..."},
+                    {"title": "3. Private Key Unwrap Recovery", "badge": "MATCH == TRUE", "detail": f"Unwrapped Secret: {unwrapped.hex()[:32]}...\nExact Byte Match: {unwrapped == secret}"},
+                    {"title": "4. RSASSA-PSS Digital Signature", "badge": "VERIFIED", "detail": f"Signature ({len(sig)}B): {sig.hex()[:40]}...\nverify(original) == {sig_ok} | verify(modified) == {sig_tampered_ok}"},
+                ],
+            }
+
+        if module == "hashing":
+            h1 = crypto.digest(raw, algo="SHA-256")
+            h2 = crypto.digest(raw + b"!", algo="SHA-256")
+            diff_bits = sum(bin(a ^ b).count("1") for a, b in zip(h1, h2))
+            pct = round((diff_bits / 256) * 100, 1)
+            hmac_key = crypto.new_session_key(32)
+            mac = crypto.hmac_tag(hmac_key, raw)
+            salt = os.urandom(16)
+            pbkdf2_out = crypto.pbkdf2_key(raw, salt, key_length=32, iterations=1000)
+            return {
+                "ok": True,
+                "module": "SHA-256, HMAC-SHA-256 & PBKDF2 (hashing.py)",
+                "h1_hex": h1.hex(),
+                "h2_hex": h2.hex(),
+                "diff_bits": diff_bits,
+                "diff_pct": pct,
+                "steps": [
+                    {"title": "1. Pure-Python SHA-256 Digest", "badge": "256 BITS", "detail": f"Input: \"{text}\"\nSHA-256: {h1.hex()}"},
+                    {"title": "2. Avalanche Effect (+1 Character)", "badge": f"{diff_bits}/256 BITS ({pct}%)", "detail": f"Input + '!': \"{text}!\"\nSHA-256: {h2.hex()}\nChanging 1 char flipped {diff_bits} of 256 bits!"},
+                    {"title": "3. Keyed Integrity (HMAC-SHA-256)", "badge": "32B TAG", "detail": f"HMAC Key: {hmac_key.hex()[:28]}...\nHMAC Tag: {mac.hex()}"},
+                    {"title": "4. Slow Key Derivation (PBKDF2)", "badge": "1,000 ROUNDS", "detail": f"Random 16B Salt: {salt.hex()}\nDerived 32B Key: {pbkdf2_out.hex()}"},
+                ],
+            }
+
+        if module == "auth":
+            salt1, salt2 = os.urandom(16), os.urandom(16)
+            dk1 = crypto.pbkdf2_key(raw, salt1, key_length=32, iterations=1000)
+            dk2 = crypto.pbkdf2_key(raw, salt2, key_length=32, iterations=1000)
+            priv, pub = self._get_demo_rsa_pair(fresh=False)
+            cert = crypto.make_cert("zeyad", priv, pub, valid_days=30)
+            challenge = os.urandom(16)
+            chal_sig = crypto.sign(priv, challenge)
+            cert_valid = crypto.verify_cert(cert, challenge, chal_sig)
+            cert_bad = crypto.verify_cert(cert, challenge + b"x", chal_sig)
+            return {
+                "ok": True,
+                "module": "Salted Password Auth & Certificates (auth.py)",
+                "steps": [
+                    {"title": "1. Same Password + Salt #1", "badge": "PBKDF2", "detail": f"Password: \"{text}\" (never stored in plaintext!)\nSalt #1: {salt1.hex()}\nHash #1: {dk1.hex()[:40]}..."},
+                    {"title": "2. Same Password + Salt #2", "badge": "UNIQUE HASH", "detail": f"Salt #2: {salt2.hex()}\nHash #2: {dk2.hex()[:40]}...\nIdentical? {dk1 == dk2} (blocks rainbow tables!)"},
+                    {"title": "3. Self-Signed RSA-PSS Certificate", "badge": f"{len(cert)}B CERT", "detail": f"Subject: 'zeyad' | Valid: 30 days | Signed with RSA-PSS\nChallenge (16B): {challenge.hex()}"},
+                    {"title": "4. Challenge Verification & Lockout", "badge": "VERIFIED", "detail": f"verify_cert(valid challenge) == {cert_valid}\nverify_cert(forged challenge) == {cert_bad}\nBrute-force guard: Locks account after {crypto.MAX_FAILED_LOGINS} failed logins"},
+                ],
+            }
+
+        if module == "key_mgmt":
+            secret = crypto.new_session_key(32)
+            c_nonce, s_nonce = os.urandom(16), os.urandom(16)
+            enc_key, mac_key = crypto.derive_keys(secret, c_nonce, s_nonce)
+            ks = crypto.KeyStore(path=":memory:")
+            ks.save_private_key("demo_priv", b"SECRET_PRIVATE_KEY_MATERIAL", text or "vault_pass")
+            loaded = ks.load_private_key("demo_priv", text or "vault_pass")
+            ks.add_session_key("sess-demo", enc_key)
+            active_hex = ks.get_session_key("sess-demo").hex()[:32]
+            ks.end_session("sess-demo")
+            wiped_removed = False
+            try:
+                ks.get_session_key("sess-demo")
+            except KeyError:
+                wiped_removed = True
+            return {
+                "ok": True,
+                "module": "Key Management, Vault & Zeroing (key_management.py)",
+                "key_bytes_hex": [enc_key[i:i+1].hex() for i in range(16)],
+                "steps": [
+                    {"title": "1. CSPRNG Session Secret", "badge": "32B RANDOM", "detail": f"secret = new_session_key(32): {secret.hex()[:36]}...\nclient_nonce: {c_nonce.hex()[:20]}... | server_nonce: {s_nonce.hex()[:20]}..."},
+                    {"title": "2. Domain-Separated Key Derivation", "badge": "2 DISTINCT KEYS", "detail": f"enc_key: {enc_key.hex()[:36]}...\nmac_key: {mac_key.hex()[:36]}...\nenc_key != mac_key: {enc_key != mac_key}"},
+                    {"title": "3. Encrypted Key Vault at Rest", "badge": "AES-256 VAULT", "detail": f"Saved private key encrypted with PBKDF2 + AES-256-CTR\nDecrypted with password -> match: {loaded == b'SECRET_PRIVATE_KEY_MATERIAL'}"},
+                    {"title": "4. Secure Memory Wiping on Close", "badge": "ZEROED 0x00", "detail": f"Active in RAM: {active_hex}...\nAfter end_session(): overwritten with 00 00 ... 00 & removed ({wiped_removed})"},
+                ],
+            }
+
+        return {"ok": False, "error": f"Unknown module: {module}"}
+
     def get_download_path(self, user: str, filename: str) -> str | None:
         safe = os.path.basename(filename)
         path = os.path.join(self.tmpdir.name, f"{user}_downloads", safe)
@@ -707,90 +864,89 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Secure Communication Suite — Reactive Simulator</title>
 <style>
-  /* Theme 1 (Default): Clean Light — Stripe / Notion style */
+  /* Theme 1 (Default): Classic Clean Light (GitHub / macOS style) */
   :root, body[data-theme="light"] {
-    --bg: #f6f8fa;
+    --bg: #f3f4f6;
     --panel: #ffffff;
-    --panel-2: #f8fafc;
-    --border: #e2e8f0;
-    --text: #0f172a;
-    --muted: #475569;
+    --panel-2: #f9fafb;
+    --border: #d1d5db;
+    --text: #111827;
+    --muted: #4b5563;
     --header-bg: #ffffff;
-    --header-text: #0f172a;
-    --accent: #4f46e5;
-    --accent-soft: #eef2ff;
-    --ok: #059669;
-    --ok-soft: #ecfdf5;
-    --err: #e11d48;
-    --err-soft: #fff1f2;
+    --header-text: #111827;
+    --accent: #2563eb;
+    --accent-soft: #eff6ff;
+    --ok: #16a34a;
+    --ok-soft: #f0fdf4;
+    --err: #dc2626;
+    --err-soft: #fef2f2;
     --input-bg: #ffffff;
-    --chat-bg: #f8fafc;
-    --shadow: 0 1px 3px rgba(15,23,42,0.06), 0 4px 12px rgba(15,23,42,0.04);
+    --chat-bg: #f9fafb;
+    --shadow: 0 1px 2px rgba(0,0,0,0.06);
   }
-  /* Theme 2: Midnight Dark */
+  /* Theme 2: Graphite Dark */
   body[data-theme="dark"] {
-    --bg: #0f1117;
-    --panel: #171a23;
-    --panel-2: #1e222d;
-    --border: #2a3040;
-    --text: #f1f5f9;
-    --muted: #94a3b8;
-    --header-bg: #171a23;
-    --header-text: #f1f5f9;
-    --accent: #38bdf8;
-    --accent-soft: rgba(56,189,248,0.14);
-    --ok: #34d399;
-    --ok-soft: rgba(52,211,153,0.14);
-    --err: #fb7185;
-    --err-soft: rgba(251,113,133,0.14);
-    --input-bg: #0f1117;
-    --chat-bg: #0f1117;
-    --shadow: 0 4px 20px rgba(0,0,0,0.35);
+    --bg: #121212;
+    --panel: #1b1b1b;
+    --panel-2: #222222;
+    --border: #2e2e2e;
+    --text: #ececec;
+    --muted: #9a9a9a;
+    --header-bg: #181818;
+    --header-text: #ececec;
+    --accent: #2dd4bf;
+    --accent-soft: rgba(45,212,191,0.12);
+    --ok: #4ade80;
+    --ok-soft: rgba(74,222,128,0.12);
+    --err: #f87171;
+    --err-soft: rgba(248,113,113,0.12);
+    --input-bg: #141414;
+    --chat-bg: #141414;
+    --shadow: 0 2px 10px rgba(0,0,0,0.35);
   }
-  /* Theme 3: Cyber Terminal */
+  /* Theme 3: Console Green */
   body[data-theme="terminal"] {
-    --bg: #050a07;
-    --panel: #0a140e;
-    --panel-2: #0f1f16;
-    --border: #1e422c;
+    --bg: #080c0a;
+    --panel: #0d1410;
+    --panel-2: #121c16;
+    --border: #1f3326;
     --text: #d1fae5;
     --muted: #6ee7b7;
-    --header-bg: #0a140e;
+    --header-bg: #0d1410;
     --header-text: #34d399;
     --accent: #10b981;
-    --accent-soft: rgba(16,185,129,0.16);
+    --accent-soft: rgba(16,185,129,0.14);
     --ok: #34d399;
-    --ok-soft: rgba(52,211,153,0.16);
+    --ok-soft: rgba(52,211,153,0.14);
     --err: #f87171;
-    --err-soft: rgba(248,113,113,0.16);
-    --input-bg: #050a07;
-    --chat-bg: #050a07;
-    --shadow: 0 0 18px rgba(16,185,129,0.08);
+    --err-soft: rgba(248,113,113,0.14);
+    --input-bg: #080c0a;
+    --chat-bg: #080c0a;
+    --shadow: none;
   }
 
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
-    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     background: var(--bg);
     color: var(--text);
     min-height: 100vh;
-    padding: 18px 22px;
-    transition: background 0.2s, color 0.2s;
+    padding: 16px 20px;
   }
-  .mono { font-family: 'Cascadia Code', Consolas, monospace; }
+  .mono { font-family: 'Cascadia Code', Consolas, 'Courier New', monospace; }
 
   header {
     display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-    gap: 12px; padding: 14px 20px; margin-bottom: 14px;
+    gap: 12px; padding: 12px 18px; margin-bottom: 14px;
     background: var(--header-bg); color: var(--header-text);
-    border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow);
+    border: 1px solid var(--border); border-radius: 8px;
   }
-  .brand h1 { font-size: 16px; font-weight: 800; letter-spacing: 0.03em; }
-  .brand p { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .brand h1 { font-size: 15.5px; font-weight: 700; letter-spacing: -0.01em; }
+  .brand p { font-size: 11.5px; opacity: 0.72; margin-top: 2px; }
   .pill {
-    display: flex; align-items: center; gap: 9px;
+    display: flex; align-items: center; gap: 8px;
     background: var(--panel-2); color: var(--text);
-    border: 1px solid var(--border); padding: 6px 13px; border-radius: 999px; font-size: 12px;
+    border: 1px solid var(--border); padding: 5px 11px; border-radius: 6px; font-size: 12px;
   }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
   .dot.on { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
@@ -821,18 +977,18 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   .card {
     background: var(--panel); border: 1px solid var(--border);
-    border-radius: 12px; padding: 14px 16px; box-shadow: var(--shadow);
+    border-radius: 8px; padding: 14px 16px; box-shadow: var(--shadow);
   }
   .card-title {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    font-size: 11.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.07em;
-    color: var(--muted); padding-bottom: 9px; margin-bottom: 11px; border-bottom: 1px solid var(--border);
+    font-size: 13px; font-weight: 700; letter-spacing: -0.01em;
+    color: var(--text); padding-bottom: 9px; margin-bottom: 11px; border-bottom: 1px solid var(--border);
   }
 
   .ctrl-bar {
     display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
-    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
-    padding: 11px 16px; margin-bottom: 14px; box-shadow: var(--shadow);
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px 14px; margin-bottom: 14px; box-shadow: var(--shadow);
   }
 
   .packet-bar {
@@ -856,8 +1012,16 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .node-box.active { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 3; }
   .node-box.authed { fill: var(--ok-soft); stroke: var(--ok); stroke-width: 3; }
   .node-box.closed { fill: var(--err-soft); stroke: var(--err); stroke-width: 3; stroke-dasharray: 6 3; }
-  .edge-line { stroke: var(--border); stroke-width: 2; transition: all 0.55s cubic-bezier(0.22, 1, 0.36, 1); }
-  .edge-line.lit { stroke: var(--accent); stroke-width: 3.5; }
+  .edge-line { stroke: var(--border); stroke-width: 2; transition: stroke 0.45s ease, stroke-width 0.45s ease; }
+  .edge-line.lit {
+    stroke: var(--accent); stroke-width: 3;
+    stroke-dasharray: 8 5;
+    animation: flowDash 0.8s linear infinite;
+  }
+  @keyframes flowDash {
+    from { stroke-dashoffset: 26; }
+    to { stroke-dashoffset: 0; }
+  }
 
   .attack-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .attack-card {
@@ -919,162 +1083,168 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .pipe-box.err { border-color: var(--err); background: var(--err-soft); }
   .pipe-box h4 { font-size: 12px; font-weight: 800; margin-bottom: 4px; }
   .pipe-box .detail { font-size: 11.5px; color: var(--muted); word-break: break-all; }
+
+  /* Crypto Module Walkthrough Lab */
+  .crypto-nav { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  .crypto-pill {
+    border: 1.5px solid var(--border); background: var(--panel); color: var(--text);
+    padding: 8px 14px; border-radius: 8px; font-size: 12px; font-weight: 700; cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .crypto-pill.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .walk-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-top: 14px; }
+  @media (max-width: 820px) { .walk-grid { grid-template-columns: 1fr; } }
+  .walk-step {
+    background: var(--panel-2); border: 1.5px solid var(--border); border-radius: 8px; padding: 13px 15px;
+    opacity: 0.42; transform: translateY(6px);
+    transition: opacity 0.45s ease, transform 0.45s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.45s ease, background 0.45s ease;
+  }
+  .walk-step.lit { opacity: 1; transform: translateY(0); border-color: var(--ok); background: var(--ok-soft); }
+  .walk-step.current { opacity: 1; transform: translateY(0); border-color: var(--accent); background: var(--accent-soft); }
+  .walk-step pre {
+    margin-top: 8px; font-size: 11.5px; line-height: 1.5; color: var(--text);
+    white-space: pre-wrap; word-break: break-all; font-family: 'Cascadia Code', Consolas, monospace;
+  }
+  .cw-visual {
+    margin-top: 14px; background: var(--panel-2); border: 1.5px solid var(--border);
+    border-radius: 10px; padding: 14px; overflow-x: auto;
+  }
+  .bit-grid {
+    display: grid; grid-template-columns: repeat(32, 1fr); gap: 3px; margin-top: 8px;
+  }
+  .bit-cell {
+    height: 12px; border-radius: 2px; background: var(--border); transition: all 0.35s ease;
+  }
+  .bit-cell.flipped { background: var(--accent); box-shadow: 0 0 6px var(--accent); }
+  .ram-grid {
+    display: grid; grid-template-columns: repeat(16, 1fr); gap: 4px; margin-top: 8px;
+  }
+  .ram-cell {
+    text-align: center; padding: 5px 2px; border-radius: 4px; font-size: 11px; font-weight: 700;
+    background: var(--ok-soft); border: 1px solid var(--ok); color: var(--ok);
+    transition: all 0.5s ease;
+  }
+  .ram-cell.wiped {
+    background: var(--err-soft); border-color: var(--err); color: var(--err);
+  }
 </style>
 </head>
 <body data-theme="light">
   <header>
     <div class="brand">
-      <h1>Secure Communication Suite — Live Simulator</h1>
-      <p class="mono">TCP Sockets • Instant Live Updates • Handshake State Machine • Encrypted Chat &amp; Files</p>
+      <h1>Secure Communication Suite</h1>
+      <p class="mono">CSE461 • TCP Loopback • AES-256 • RSA-2048 • SHA-256</p>
     </div>
     <div class="row">
       <div class="pill">
         <span id="srv-dot" class="dot"></span>
-        <span id="srv-addr" class="mono">SERVER STOPPED</span>
-        <span style="color:var(--muted)">|</span>
-        <span>Server Fingerprint <b id="srv-fp" class="mono">—</b></span>
+        <span id="srv-addr" class="mono">Stopped</span>
+        <span style="opacity:0.4">|</span>
+        <span>Fingerprint: <b id="srv-fp" class="mono">—</b></span>
       </div>
-      <select id="theme-sel" onchange="setTheme(this.value)" style="flex:0;min-width:130px;padding:6px 10px">
-        <option value="light">Theme: Clean Light</option>
-        <option value="dark">Theme: Midnight Dark</option>
-        <option value="terminal">Theme: Cyber Terminal</option>
+      <select id="theme-sel" onchange="setTheme(this.value)" style="flex:0;min-width:125px;padding:6px 10px">
+        <option value="light">Light</option>
+        <option value="dark">Dark</option>
+        <option value="terminal">Console</option>
       </select>
-      <button class="btn btn-inv" onclick="resetAll()">Reset All</button>
+      <button class="btn btn-inv" onclick="resetAll()">Reset</button>
     </div>
   </header>
 
-  <!-- Top-Level View Tabs -->
-  <div class="tabs">
-    <button id="tab-btn-chat" class="tab-btn active" onclick="switchTab('chat')">01 // Live Chat, Handshake &amp; Security Tests</button>
-    <button id="tab-btn-pipe" class="tab-btn" onclick="switchTab('pipe')">02 // Background Worker Pipeline &amp; Algorithms</button>
-    <button id="tab-btn-sniff" class="tab-btn" onclick="switchTab('sniff')">03 // Network Eavesdropper View (Wireshark)</button>
+  <div class="tabs" style="flex-wrap:wrap">
+    <button id="tab-btn-chat" class="tab-btn active" onclick="switchTab('chat')">Chat &amp; Handshake</button>
+    <button id="tab-btn-crypto" class="tab-btn" onclick="switchTab('crypto')">Crypto Modules</button>
+    <button id="tab-btn-sec" class="tab-btn" onclick="switchTab('sec')">Security Tests</button>
+    <button id="tab-btn-pipe" class="tab-btn" onclick="switchTab('pipe')">Worker Pipeline</button>
+    <button id="tab-btn-sniff" class="tab-btn" onclick="switchTab('sniff')">Packet Sniffer</button>
   </div>
 
-  <!-- TAB 1: Live Chat, FSM & Attacks -->
+  <!-- TAB 1: Live Chat & Handshake -->
   <div id="tab-chat">
-  <!-- Single Unified Action Strip: Server + Quick Setup + Add User -->
   <div class="ctrl-bar">
     <div class="row">
-      <button id="btn-srv-toggle" class="btn btn-solid" onclick="toggleServer()">▶ Start TCP Server</button>
-      <button class="btn" onclick="quickSetup()">⚡ Quick Setup (Server + Zeyad &amp; Youssef)</button>
+      <button id="btn-srv-toggle" class="btn btn-solid" onclick="toggleServer()">Start Server</button>
+      <button class="btn" onclick="quickSetup()">Quick Demo (Zeyad &amp; Youssef)</button>
     </div>
     <div class="row" style="flex:1;max-width:520px">
-      <input id="reg-user" type="text" placeholder="new username (e.g. zeyad)" value="zeyad"/>
-      <input id="reg-pass" type="text" placeholder="password" value="zeyad_pass"/>
-      <button class="btn btn-solid" onclick="registerUser()">+ Add User</button>
+      <input id="reg-user" type="text" placeholder="Username (e.g. zeyad)" value="zeyad"/>
+      <input id="reg-pass" type="text" placeholder="Password" value="zeyad_pass"/>
+      <button class="btn btn-solid" onclick="registerUser()">Add User</button>
     </div>
   </div>
 
-  <!-- Live Dynamic FSM + 7-Button Security Test Lab -->
-  <div class="grid-top">
-    <div class="card">
-      <div class="card-title">
-        <span>01 // Live Handshake &amp; Session State Machine</span>
-        <span id="fsm-state-label" class="mono">CURRENT STATE: START</span>
-      </div>
-      <div class="fsm-wrap">
-        <svg viewBox="0 0 920 218">
-          <rect class="zone-plain" x="8" y="8" width="404" height="124" rx="10"/>
-          <text x="18" y="25" class="svg-sub" font-weight="700">UNENCRYPTED HANDSHAKE (DIGITALLY SIGNED)</text>
-          <rect class="zone-enc" x="424" y="8" width="488" height="124" rx="10"/>
-          <text x="436" y="25" class="svg-sub" font-weight="700" style="fill:var(--ok)">ENCRYPTED CHANNEL (AUTHENTICATED + SEQUENCE CHECKED)</text>
-
-          <line id="ed-1" class="edge-line" x1="106" y1="77" x2="140" y2="77"/>
-          <line id="ed-2" class="edge-line" x1="244" y1="77" x2="278" y2="77"/>
-          <line id="ed-3" class="edge-line" x1="396" y1="77" x2="438" y2="77"/>
-          <line id="ed-4" class="edge-line" x1="554" y1="77" x2="588" y2="77"/>
-          <line id="ed-5" class="edge-line" x1="726" y1="77" x2="758" y2="77"/>
-
-          <g><rect id="st-INIT" class="node-box" x="20" y="49" width="86" height="56" rx="8"/>
-             <text x="63" y="74" text-anchor="middle" class="svg-title">INIT</text>
-             <text x="63" y="92" text-anchor="middle" class="svg-sub">TCP Open</text></g>
-
-          <g><rect id="st-HELLO" class="node-box" x="140" y="49" width="104" height="56" rx="8"/>
-             <text x="192" y="74" text-anchor="middle" class="svg-title">HELLO</text>
-             <text x="192" y="92" text-anchor="middle" class="svg-sub">Pin + Sig</text></g>
-
-          <g><rect id="st-KEY_EXCHANGE" class="node-box" x="278" y="49" width="118" height="56" rx="8"/>
-             <text x="337" y="74" text-anchor="middle" class="svg-title">KEY_EXCH</text>
-             <text x="337" y="92" text-anchor="middle" class="svg-sub">Wrap + KDF</text></g>
-
-          <g><rect id="st-AWAIT_AUTH" class="node-box" x="438" y="49" width="116" height="56" rx="8"/>
-             <text x="496" y="74" text-anchor="middle" class="svg-title">AWAIT_AUTH</text>
-             <text x="496" y="92" text-anchor="middle" class="svg-sub">Enc Creds</text></g>
-
-          <g><rect id="st-AUTHENTICATING" class="node-box" x="588" y="49" width="138" height="56" rx="8"/>
-             <text x="657" y="74" text-anchor="middle" class="svg-title">AUTHENTICATING</text>
-             <text x="657" y="92" text-anchor="middle" class="svg-sub">auth.login()</text></g>
-
-          <g><rect id="st-AUTHENTICATED" class="node-box" x="758" y="49" width="142" height="56" rx="8"/>
-             <text x="829" y="74" text-anchor="middle" class="svg-title" style="fill:var(--ok)">AUTHENTICATED</text>
-             <text x="829" y="92" text-anchor="middle" class="svg-sub">Chat &amp; File I/O</text></g>
-
-          <g><rect id="st-CLOSED" class="node-box" x="330" y="152" width="260" height="54" rx="8"/>
-             <rect x="336" y="158" width="248" height="42" rx="5" fill="none" style="stroke:var(--err);stroke-opacity:0.5" stroke-dasharray="4 3"/>
-             <text x="460" y="177" text-anchor="middle" class="svg-title" style="fill:var(--err)">CLOSED // ABORT (TERMINAL)</text>
-             <text x="460" y="193" text-anchor="middle" class="svg-sub">Wipe Session Keys &amp; Close Socket</text></g>
-        </svg>
-      </div>
-      <div class="packet-bar mono">
-        <span id="pkt-pill" class="packet-pill">READY</span>
-        <span id="fsm-banner" style="flex:1">Start the server or click "Quick Setup" to begin.</span>
-      </div>
-      <div class="row mono" style="margin-top:9px;gap:8px;font-size:11px">
-        <div style="flex:1;background:var(--panel-2);border:1px solid var(--border);border-radius:7px;padding:7px 10px">
-          <div style="color:var(--muted);font-weight:700">KEY EXCHANGE RESULT</div>
-          <div id="hs-kex" style="margin-top:2px;color:var(--text)">Session Key: —</div>
-        </div>
-        <div style="flex:1;background:var(--panel-2);border:1px solid var(--border);border-radius:7px;padding:7px 10px">
-          <div style="color:var(--muted);font-weight:700">LOGIN CHECK STATUS</div>
-          <div id="hs-auth" style="margin-top:2px;color:var(--text)">Status: —</div>
-        </div>
-        <div style="flex:1;background:var(--panel-2);border:1px solid var(--border);border-radius:7px;padding:7px 10px">
-          <div style="color:var(--muted);font-weight:700">SESSION KEY IN MEMORY</div>
-          <div id="hs-mem" style="margin-top:2px;color:var(--ok);font-weight:700">—</div>
-        </div>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card-title"><span>02 // Security Attacks &amp; Edge Cases</span><span class="mono">7 LIVE TESTS</span></div>
-      <div class="attack-grid">
-        <div class="attack-card">
-          <div><h4>Fake Server Impersonator</h4><p>Connect using a wrong server fingerprint.</p></div>
-          <button class="btn btn-dashed btn-sm" onclick="runAttack('bad_fingerprint')">Test Fake Server</button>
-        </div>
-        <div class="attack-card">
-          <div><h4>Replayed Old Packet</h4><p>Send an already-used packet number (0) twice.</p></div>
-          <button class="btn btn-dashed btn-sm" onclick="runAttack('replay')">Test Replay Attack</button>
-        </div>
-        <div class="attack-card">
-          <div><h4>Modified Encrypted Data</h4><p>Change 1 byte of an encrypted message in transit.</p></div>
-          <button class="btn btn-dashed btn-sm" onclick="runAttack('tamper')">Test Tampered Data</button>
-        </div>
-        <div class="attack-card">
-          <div><h4>Wrong Login Password</h4><p>Try logging in with an incorrect password.</p></div>
-          <button class="btn btn-dashed btn-sm" onclick="runAttack('bad_password')">Test Wrong Password</button>
-        </div>
-        <div class="attack-card">
-          <div><h4>5 Wrong Passwords Lockout</h4><p>Fail 5 times, then block even the correct password.</p></div>
-          <button class="btn btn-dashed btn-sm" onclick="runAttack('lockout_5x')">Test 5-Attempt Lockout</button>
-        </div>
-        <div class="attack-card">
-          <div><h4>Chat Before Logging In</h4><p>Try sending a chat message before handshake finishes.</p></div>
-          <button class="btn btn-dashed btn-sm" onclick="runAttack('unauth_chat')">Test Unauthenticated Chat</button>
-        </div>
-        <div class="attack-card" style="grid-column:span 2">
-          <div><h4>Send After Disconnecting</h4><p>Try sending a message after closing the session and wiping keys.</p></div>
-          <button class="btn btn-dashed btn-sm" onclick="runAttack('send_disconnected')">Test Send While Disconnected</button>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- Live Two-Peer Key Exchange & Relay Flow Visual -->
   <div class="card" style="margin-bottom:14px">
     <div class="card-title">
-      <span>03 // How The Two Chatters Exchange Keys &amp; Relay Messages</span>
-      <span class="mono" style="color:var(--muted)">SEPARATE SESSION KEY PER USER (DECRYPT → RE-ENCRYPT AT SERVER)</span>
+      <span>Handshake State Machine</span>
+      <span id="fsm-state-label" class="mono" style="font-size:12px;color:var(--muted)">State: INIT</span>
+    </div>
+    <div class="fsm-wrap">
+      <svg viewBox="0 0 920 218">
+        <rect class="zone-plain" x="8" y="8" width="404" height="124" rx="8"/>
+        <text x="18" y="25" class="svg-sub" font-weight="700">Unencrypted Handshake (Signed)</text>
+        <rect class="zone-enc" x="424" y="8" width="488" height="124" rx="8"/>
+        <text x="436" y="25" class="svg-sub" font-weight="700" style="fill:var(--ok)">Encrypted Channel (AES-256 + Sequence Checked)</text>
+
+        <line id="ed-1" class="edge-line" x1="106" y1="77" x2="140" y2="77"/>
+        <line id="ed-2" class="edge-line" x1="244" y1="77" x2="278" y2="77"/>
+        <line id="ed-3" class="edge-line" x1="396" y1="77" x2="438" y2="77"/>
+        <line id="ed-4" class="edge-line" x1="554" y1="77" x2="588" y2="77"/>
+        <line id="ed-5" class="edge-line" x1="726" y1="77" x2="758" y2="77"/>
+
+        <g><rect id="st-INIT" class="node-box" x="20" y="49" width="86" height="56" rx="8"/>
+           <text x="63" y="74" text-anchor="middle" class="svg-title">INIT</text>
+           <text x="63" y="92" text-anchor="middle" class="svg-sub">TCP Open</text></g>
+
+        <g><rect id="st-HELLO" class="node-box" x="140" y="49" width="104" height="56" rx="8"/>
+           <text x="192" y="74" text-anchor="middle" class="svg-title">HELLO</text>
+           <text x="192" y="92" text-anchor="middle" class="svg-sub">Pin + Sig</text></g>
+
+        <g><rect id="st-KEY_EXCHANGE" class="node-box" x="278" y="49" width="118" height="56" rx="8"/>
+           <text x="337" y="74" text-anchor="middle" class="svg-title">KEY_EXCH</text>
+           <text x="337" y="92" text-anchor="middle" class="svg-sub">Wrap + KDF</text></g>
+
+        <g><rect id="st-AWAIT_AUTH" class="node-box" x="438" y="49" width="116" height="56" rx="8"/>
+           <text x="496" y="74" text-anchor="middle" class="svg-title">AWAIT_AUTH</text>
+           <text x="496" y="92" text-anchor="middle" class="svg-sub">Enc Creds</text></g>
+
+        <g><rect id="st-AUTHENTICATING" class="node-box" x="588" y="49" width="138" height="56" rx="8"/>
+           <text x="657" y="74" text-anchor="middle" class="svg-title">AUTHENTICATING</text>
+           <text x="657" y="92" text-anchor="middle" class="svg-sub">auth.login()</text></g>
+
+        <g><rect id="st-AUTHENTICATED" class="node-box" x="758" y="49" width="142" height="56" rx="8"/>
+           <text x="829" y="74" text-anchor="middle" class="svg-title" style="fill:var(--ok)">AUTHENTICATED</text>
+           <text x="829" y="92" text-anchor="middle" class="svg-sub">Chat &amp; File I/O</text></g>
+
+        <g><rect id="st-CLOSED" class="node-box" x="330" y="152" width="260" height="54" rx="8"/>
+           <rect x="336" y="158" width="248" height="42" rx="5" fill="none" style="stroke:var(--err);stroke-opacity:0.5" stroke-dasharray="4 3"/>
+           <text x="460" y="177" text-anchor="middle" class="svg-title" style="fill:var(--err)">CLOSED // ABORT (TERMINAL)</text>
+           <text x="460" y="193" text-anchor="middle" class="svg-sub">Wipe Session Keys &amp; Close Socket</text></g>
+      </svg>
+    </div>
+    <div class="packet-bar mono">
+      <span id="pkt-pill" class="packet-pill">READY</span>
+      <span id="fsm-banner" style="flex:1">Start the server or click "Quick Setup" to begin.</span>
+    </div>
+    <div class="row mono" style="margin-top:9px;gap:8px;font-size:11px">
+      <div style="flex:1;background:var(--panel-2);border:1px solid var(--border);border-radius:7px;padding:7px 10px">
+        <div style="color:var(--muted);font-weight:700">KEY EXCHANGE RESULT</div>
+        <div id="hs-kex" style="margin-top:2px;color:var(--text)">Session Key: —</div>
+      </div>
+      <div style="flex:1;background:var(--panel-2);border:1px solid var(--border);border-radius:7px;padding:7px 10px">
+        <div style="color:var(--muted);font-weight:700">LOGIN CHECK STATUS</div>
+        <div id="hs-auth" style="margin-top:2px;color:var(--text)">Status: —</div>
+      </div>
+      <div style="flex:1;background:var(--panel-2);border:1px solid var(--border);border-radius:7px;padding:7px 10px">
+        <div style="color:var(--muted);font-weight:700">SESSION KEY IN MEMORY</div>
+        <div id="hs-mem" style="margin-top:2px;color:var(--ok);font-weight:700">—</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom:14px">
+    <div class="card-title">
+      <span>Key Exchange &amp; Server Relay</span>
+      <span class="mono" style="font-size:11.5px;color:var(--muted)">Separate session key per client</span>
     </div>
     <div style="display:grid;grid-template-columns:1fr auto 1.15fr auto 1fr;gap:10px;align-items:center" class="mono">
       <div id="relay-p1" style="background:var(--panel-2);border:1.5px solid var(--border);border-radius:10px;padding:10px 12px">
@@ -1114,19 +1284,134 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   <!-- Dynamic Per-User Live Cards (Everything Visible Side-by-Side!) -->
   <div id="users-grid" class="grid-users"></div>
+  </div><!-- /tab-chat -->
 
-  <!-- Live Wire & Frame Inspector -->
-  <div class="card">
-    <div class="card-title">
-      <span>Live Wire &amp; Packet Inspector</span>
+  <!-- TAB 2: Crypto Modules Walkthrough -->
+  <div id="tab-crypto" style="display:none">
+    <div class="card">
+      <div class="card-title">
+        <span>Cryptographic Modules</span>
+        <span id="cw-title" class="mono" style="font-size:12px;color:var(--muted)">Select a module</span>
+      </div>
+      <div class="crypto-nav">
+        <button id="cw-btn-aes" class="crypto-pill active" onclick="selectCryptoMod('aes')">AES-256 Block Cipher</button>
+        <button id="cw-btn-rsa" class="crypto-pill" onclick="selectCryptoMod('rsa')">RSA-2048 Public Key</button>
+        <button id="cw-btn-hashing" class="crypto-pill" onclick="selectCryptoMod('hashing')">SHA-256, HMAC &amp; PBKDF2</button>
+        <button id="cw-btn-auth" class="crypto-pill" onclick="selectCryptoMod('auth')">Password Auth &amp; Certs</button>
+        <button id="cw-btn-key_mgmt" class="crypto-pill" onclick="selectCryptoMod('key_mgmt')">Key Store &amp; Memory Wipe</button>
+      </div>
       <div class="row">
-        <span class="mono" style="font-size:11px;color:var(--muted)">BLUE = HANDSHAKE • GREEN = ENCRYPTED • RED = BLOCKED</span>
-        <a class="btn btn-sm" href="/api/export_log" download="security_audit_log.json" style="text-decoration:none">↓ Export Audit JSON</a>
+        <input id="cw-input" type="text" value="Hello CSE461!" placeholder="Sample text or password..."/>
+        <button class="btn btn-solid" onclick="runCryptoDemo(false, false)">Run Walkthrough</button>
+        <button class="btn" onclick="runCryptoDemo(false, true)">Step-by-Step</button>
+        <button id="cw-next-btn" class="btn btn-solid" style="display:none" onclick="advanceCryptoStep()">Next Step →</button>
+        <button id="cw-fresh-rsa" class="btn" style="display:none" onclick="runCryptoDemo(true, false)">New 2048-bit RSA Key</button>
+      </div>
+      <div id="cw-desc" class="packet-bar mono" style="margin-top:10px">
+        <span class="packet-pill" id="cw-pill">AES-256</span>
+        <span id="cw-summary">Click "Run Live Walkthrough" to watch the real pure-Python module execute step-by-step.</span>
+      </div>
+      <div id="cw-diagram" class="cw-visual"></div>
+      <div id="cw-steps" class="walk-grid"></div>
+    </div>
+  </div>
+
+  <!-- TAB 3: Security Tests & Wire Log -->
+  <div id="tab-sec" style="display:none">
+    <div class="card" style="margin-bottom:14px">
+      <div class="card-title">
+        <span>Handshake State Machine (Live Defense View)</span>
+        <span id="sec-fsm-label" class="mono" style="font-size:12px;color:var(--muted)">State: INIT</span>
+      </div>
+      <div class="fsm-wrap">
+        <svg viewBox="0 0 920 218">
+          <rect class="zone-plain" x="8" y="8" width="404" height="124" rx="8"/>
+          <text x="18" y="25" class="svg-sub" font-weight="700">Unencrypted Handshake (Signed)</text>
+          <rect class="zone-enc" x="424" y="8" width="488" height="124" rx="8"/>
+          <text x="436" y="25" class="svg-sub" font-weight="700" style="fill:var(--ok)">Encrypted Channel (AES-256 + Sequence Checked)</text>
+
+          <line id="sec-ed-1" class="edge-line" x1="106" y1="77" x2="140" y2="77"/>
+          <line id="sec-ed-2" class="edge-line" x1="244" y1="77" x2="278" y2="77"/>
+          <line id="sec-ed-3" class="edge-line" x1="396" y1="77" x2="438" y2="77"/>
+          <line id="sec-ed-4" class="edge-line" x1="554" y1="77" x2="588" y2="77"/>
+          <line id="sec-ed-5" class="edge-line" x1="726" y1="77" x2="758" y2="77"/>
+
+          <g><rect id="sec-st-INIT" class="node-box" x="20" y="49" width="86" height="56" rx="8"/>
+             <text x="63" y="74" text-anchor="middle" class="svg-title">INIT</text>
+             <text x="63" y="92" text-anchor="middle" class="svg-sub">TCP Open</text></g>
+          <g><rect id="sec-st-HELLO" class="node-box" x="140" y="49" width="104" height="56" rx="8"/>
+             <text x="192" y="74" text-anchor="middle" class="svg-title">HELLO</text>
+             <text x="192" y="92" text-anchor="middle" class="svg-sub">Pin + Sig</text></g>
+          <g><rect id="sec-st-KEY_EXCHANGE" class="node-box" x="278" y="49" width="118" height="56" rx="8"/>
+             <text x="337" y="74" text-anchor="middle" class="svg-title">KEY_EXCH</text>
+             <text x="337" y="92" text-anchor="middle" class="svg-sub">Wrap + KDF</text></g>
+          <g><rect id="sec-st-AWAIT_AUTH" class="node-box" x="438" y="49" width="116" height="56" rx="8"/>
+             <text x="496" y="74" text-anchor="middle" class="svg-title">AWAIT_AUTH</text>
+             <text x="496" y="92" text-anchor="middle" class="svg-sub">Enc Creds</text></g>
+          <g><rect id="sec-st-AUTHENTICATING" class="node-box" x="588" y="49" width="138" height="56" rx="8"/>
+             <text x="657" y="74" text-anchor="middle" class="svg-title">AUTHENTICATING</text>
+             <text x="657" y="92" text-anchor="middle" class="svg-sub">auth.login()</text></g>
+          <g><rect id="sec-st-AUTHENTICATED" class="node-box" x="758" y="49" width="142" height="56" rx="8"/>
+             <text x="829" y="74" text-anchor="middle" class="svg-title" style="fill:var(--ok)">AUTHENTICATED</text>
+             <text x="829" y="92" text-anchor="middle" class="svg-sub">Chat &amp; File I/O</text></g>
+          <g><rect id="sec-st-CLOSED" class="node-box" x="330" y="152" width="260" height="54" rx="8"/>
+             <rect x="336" y="158" width="248" height="42" rx="5" fill="none" style="stroke:var(--err);stroke-opacity:0.5" stroke-dasharray="4 3"/>
+             <text x="460" y="177" text-anchor="middle" class="svg-title" style="fill:var(--err)">CLOSED // ABORT (TERMINAL)</text>
+             <text x="460" y="193" text-anchor="middle" class="svg-sub">Wipe Session Keys &amp; Close Socket</text></g>
+        </svg>
+      </div>
+      <div class="packet-bar mono">
+        <span id="sec-pill" class="packet-pill">READY</span>
+        <span id="sec-banner" style="flex:1">Click any security test below to watch the FSM block the attack and drop into CLOSED // ABORT.</span>
       </div>
     </div>
-    <div id="wire-log" class="wire-log"></div>
+
+    <div class="card" style="margin-bottom:14px">
+      <div class="card-title"><span>Security Attacks &amp; Edge Cases</span><span class="mono" style="font-size:11.5px;color:var(--muted)">7 test scenarios</span></div>
+      <div class="attack-grid" style="grid-template-columns:repeat(auto-fit, minmax(230px, 1fr))">
+        <div class="attack-card">
+          <div><h4>Fake Server Impersonator</h4><p>Connect using a wrong server fingerprint.</p></div>
+          <button class="btn btn-dashed btn-sm" onclick="runAttack('bad_fingerprint')">Test Fake Server</button>
+        </div>
+        <div class="attack-card">
+          <div><h4>Replayed Old Packet</h4><p>Send an already-used packet number (0) twice.</p></div>
+          <button class="btn btn-dashed btn-sm" onclick="runAttack('replay')">Test Replay Attack</button>
+        </div>
+        <div class="attack-card">
+          <div><h4>Modified Encrypted Data</h4><p>Change 1 byte of an encrypted message in transit.</p></div>
+          <button class="btn btn-dashed btn-sm" onclick="runAttack('tamper')">Test Tampered Data</button>
+        </div>
+        <div class="attack-card">
+          <div><h4>Wrong Login Password</h4><p>Try logging in with an incorrect password.</p></div>
+          <button class="btn btn-dashed btn-sm" onclick="runAttack('bad_password')">Test Wrong Password</button>
+        </div>
+        <div class="attack-card">
+          <div><h4>5 Wrong Passwords Lockout</h4><p>Fail 5 times, then block even the correct password.</p></div>
+          <button class="btn btn-dashed btn-sm" onclick="runAttack('lockout_5x')">Test 5-Attempt Lockout</button>
+        </div>
+        <div class="attack-card">
+          <div><h4>Chat Before Logging In</h4><p>Try sending a chat message before handshake finishes.</p></div>
+          <button class="btn btn-dashed btn-sm" onclick="runAttack('unauth_chat')">Test Unauthenticated Chat</button>
+        </div>
+        <div class="attack-card">
+          <div><h4>Send After Disconnecting</h4><p>Try sending a message after closing the session and wiping keys.</p></div>
+          <button class="btn btn-dashed btn-sm" onclick="runAttack('send_disconnected')">Test Send While Disconnected</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Live Wire & Frame Inspector -->
+    <div class="card">
+      <div class="card-title">
+        <span>Live Wire &amp; Packet Inspector</span>
+        <div class="row">
+          <span class="mono" style="font-size:11px;color:var(--muted)">BLUE = HANDSHAKE • GREEN = ENCRYPTED • RED = BLOCKED</span>
+          <a class="btn btn-sm" href="/api/export_log" download="security_audit_log.json" style="text-decoration:none">↓ Export Audit JSON</a>
+        </div>
+      </div>
+      <div id="wire-log" class="wire-log" style="max-height:360px"></div>
+    </div>
   </div>
-  </div><!-- /tab-chat -->
 
   <!-- TAB 2: Interactive Worker Pipeline Lab + Algorithm Selector -->
   <div id="tab-pipe" style="display:none">
@@ -1154,7 +1439,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
           <option value="sig">Attack: Corrupt Signature</option>
           <option value="blob">Attack: Corrupt Ciphertext</option>
         </select>
-        <button class="btn btn-solid" onclick="runPipelineLab()">▶ Run 6-Stage Pipeline</button>
+        <button class="btn btn-solid" onclick="runPipelineLab()">Run Pipeline</button>
       </div>
       <div id="pipe-warn" class="mono" style="display:none;padding:9px 12px;border-radius:7px;margin-bottom:9px;background:var(--err-soft);border:1.5px solid var(--err);color:var(--err);font-size:12px;font-weight:700"></div>
       <div id="pipe-banner" class="packet-bar mono">
@@ -1210,6 +1495,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <script>
   let stateData = null;
   let animating = false;
+  let traceRunId = 0;
   const draftInputs = {};   // Preserve typed text across live SSE updates
   const draftTargets = {};  // Preserve chosen recipient across live SSE updates
   const draftLoginPass = {}; // Preserve typed login password so user can test right OR wrong password!
@@ -1228,39 +1514,59 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   function highlightFSM(stateName, packetText, bannerText) {
     const order = ['INIT','HELLO','KEY_EXCHANGE','AWAIT_AUTH','AUTHENTICATING','AUTHENTICATED'];
-    [...order, 'CLOSED'].forEach(id => {
-      const el = document.getElementById(`st-${id}`);
-      if (el) el.className.baseVal = 'node-box';
-    });
-    ['ed-1','ed-2','ed-3','ed-4','ed-5'].forEach(id => {
-      document.getElementById(id).className.baseVal = 'edge-line';
-    });
-
-    const el = document.getElementById(`st-${stateName}`);
-    if (el) el.className.baseVal = 'node-box ' + (stateName === 'CLOSED' ? 'closed' : (stateName === 'AUTHENTICATED' ? 'authed' : 'active'));
-    const idx = order.indexOf(stateName);
-    for (let i = 1; i <= idx; i++) {
-      document.getElementById(`ed-${i}`).className.baseVal = 'edge-line lit';
+    for (const prefix of ['', 'sec-']) {
+      [...order, 'CLOSED'].forEach(id => {
+        const el = document.getElementById(`${prefix}st-${id}`);
+        if (el) el.className.baseVal = 'node-box';
+      });
+      ['ed-1','ed-2','ed-3','ed-4','ed-5'].forEach(id => {
+        const ed = document.getElementById(`${prefix}${id}`);
+        if (ed) ed.className.baseVal = 'edge-line';
+      });
+      const activeEl = document.getElementById(`${prefix}st-${stateName}`);
+      if (activeEl) activeEl.className.baseVal = 'node-box ' + (stateName === 'CLOSED' ? 'closed' : (stateName === 'AUTHENTICATED' ? 'authed' : 'active'));
+      const idx = order.indexOf(stateName);
+      for (let i = 1; i <= idx; i++) {
+        const ed = document.getElementById(`${prefix}ed-${i}`);
+        if (ed) ed.className.baseVal = 'edge-line lit';
+      }
     }
-    document.getElementById('fsm-state-label').textContent = `STATE: ${stateName}`;
+    const lbl1 = document.getElementById('fsm-state-label');
+    const lbl2 = document.getElementById('sec-fsm-label');
+    if (lbl1) lbl1.textContent = `State: ${stateName}`;
+    if (lbl2) lbl2.textContent = `State: ${stateName}`;
     if (packetText) {
-      const pill = document.getElementById('pkt-pill');
-      pill.textContent = packetText;
-      pill.style.animation = 'none';
-      void pill.offsetWidth;
-      pill.style.animation = 'pulseIn 0.45s cubic-bezier(0.22, 1, 0.36, 1)';
+      for (const pid of ['pkt-pill', 'sec-pill']) {
+        const pill = document.getElementById(pid);
+        if (pill) {
+          pill.textContent = packetText;
+          pill.style.animation = 'none';
+          void pill.offsetWidth;
+          pill.style.animation = 'pulseIn 0.45s cubic-bezier(0.22, 1, 0.36, 1)';
+        }
+      }
     }
-    if (bannerText) document.getElementById('fsm-banner').textContent = bannerText;
+    if (bannerText) {
+      const b1 = document.getElementById('fsm-banner');
+      const b2 = document.getElementById('sec-banner');
+      if (b1) b1.textContent = bannerText;
+      if (b2) b2.textContent = bannerText;
+    }
   }
 
-  async function playTrace(trace) {
-    if (!trace || !trace.length) return;
+  async function playTrace(trace, delayMs = 600) {
+    if (!trace || !trace.length) { animating = false; return; }
+    const myRun = ++traceRunId;
     animating = true;
-    for (const step of trace) {
+    for (let i = 0; i < trace.length; i++) {
+      if (myRun !== traceRunId) return; // Cancelled by a newer trace
+      const step = trace[i];
       highlightFSM(step.state, step.packet || step.state, step.label);
-      await new Promise(r => setTimeout(r, 1050));
+      if (i < trace.length - 1) {
+        await new Promise(r => setTimeout(r, delayMs));
+      }
     }
-    animating = false;
+    if (myRun === traceRunId) animating = false;
   }
 
   function renderUserCards(data) {
@@ -1311,10 +1617,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
       return `<div class="card">
         <div class="card-title">
-          <span>USER // ${escapeHtml(u)}</span>
+          <span>${escapeHtml(u)}</span>
           <div class="row">
-            <span class="mono" style="font-size:11px;color:var(--muted)">Sent:${info.tx_seq} Received:${info.rx_seq}</span>
-            <span class="badge mono ${info.connected ? 'on' : ''}">${info.connected ? 'LOGGED IN' : info.state}</span>
+            <span class="mono" style="font-size:11px;color:var(--muted)">Sent: ${info.tx_seq} • Recv: ${info.rx_seq}</span>
+            <span class="badge mono ${info.connected ? 'on' : ''}">${info.connected ? 'Online' : info.state}</span>
             ${info.connected ? authControls : ''}
           </div>
         </div>
@@ -1358,7 +1664,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     document.getElementById('srv-addr').textContent = running ? `${data.server.host}:${data.server.port}` : 'SERVER STOPPED';
     document.getElementById('srv-fp').textContent = running ? data.server.fingerprint.slice(0, 16) + '...' : '—';
     const srvBtn = document.getElementById('btn-srv-toggle');
-    srvBtn.textContent = running ? '■ Stop TCP Server' : '▶ Start TCP Server';
+    srvBtn.textContent = running ? 'Stop Server' : 'Start Server';
     srvBtn.className = running ? 'btn' : 'btn btn-solid';
 
     renderUserCards(data);
@@ -1445,13 +1751,22 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
 
   async function quickSetup() {
-    await api('/api/server/start', {});
-    await api('/api/register', { username: 'zeyad', password: 'zeyad_pass' });
-    await api('/api/register', { username: 'youssef', password: 'youssef_pass' });
-    const r1 = await api('/api/connect', { user: 'zeyad', password: 'zeyad_pass' });
-    if (r1.trace) await playTrace(r1.trace);
-    const r2 = await api('/api/connect', { user: 'youssef', password: 'youssef_pass' });
-    if (r2.trace) await playTrace(r2.trace);
+    animating = true;
+    highlightFSM('INIT', 'Quick Demo', 'Starting server and connecting Zeyad & Youssef...');
+    try {
+      await api('/api/server/start', {});
+      await api('/api/register', { username: 'zeyad', password: 'zeyad_pass' });
+      await api('/api/register', { username: 'youssef', password: 'youssef_pass' });
+      const [r1, r2] = await Promise.all([
+        api('/api/connect', { user: 'zeyad', password: 'zeyad_pass' }),
+        api('/api/connect', { user: 'youssef', password: 'youssef_pass' }),
+      ]);
+      const trace = (r2 && r2.trace) || (r1 && r1.trace);
+      if (trace) await playTrace(trace, 520);
+      else animating = false;
+    } catch (e) {
+      animating = false;
+    }
   }
 
   async function resetAll() { await api('/api/reset', {}); }
@@ -1471,9 +1786,14 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
 
   async function connectUser(user, password) {
+    animating = true;
+    highlightFSM('INIT', `${user} -> Server`, `Opening TCP connection for ${user}...`);
     const r = await api('/api/connect', { user, password });
-    if (r.trace) await playTrace(r.trace);
-    if (!r.ok && r.error) highlightFSM('CLOSED', 'CONNECT BLOCKED', r.error);
+    if (r.trace) await playTrace(r.trace, 600);
+    else {
+      animating = false;
+      if (!r.ok && r.error) highlightFSM('CLOSED', 'CONNECT BLOCKED', r.error);
+    }
   }
 
   async function loginPeer(user) {
@@ -1484,8 +1804,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
 
   async function disconnectUser(user) {
+    animating = true;
     const r = await api('/api/disconnect', { user });
-    if (r.trace) await playTrace(r.trace);
+    if (r.trace) await playTrace(r.trace, 500);
+    else animating = false;
   }
 
   async function sendMsg(from) {
@@ -1523,9 +1845,23 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
 
   async function runAttack(type) {
+    animating = true;
     const r = await api('/api/attack', { type });
-    if (r.trace) await playTrace(r.trace);
-    if (!r.ok && r.error && !r.trace) highlightFSM('CLOSED', 'ATTACK ERR', r.error);
+    if (r.trace && r.trace.length) {
+      const last = r.trace[r.trace.length - 1];
+      const sp = document.getElementById('sec-pill');
+      const sb = document.getElementById('sec-banner');
+      if (sp) sp.textContent = last.packet || last.state;
+      if (sb) sb.textContent = last.label || '';
+      await playTrace(r.trace, 550);
+    } else {
+      animating = false;
+      if (!r.ok && r.error) {
+        highlightFSM('CLOSED', 'ATTACK ERR', r.error);
+        const sb = document.getElementById('sec-banner');
+        if (sb) sb.textContent = r.error;
+      }
+    }
   }
 
   // Instant SSE push subscription (zero polling lag!)
@@ -1540,11 +1876,337 @@ HTML_PAGE = r"""<!DOCTYPE html>
     localStorage.setItem('scs_theme', name);
   }
   function switchTab(tab) {
-    for (const t of ['chat', 'pipe', 'sniff']) {
+    for (const t of ['chat', 'crypto', 'sec', 'pipe', 'sniff']) {
       document.getElementById(`tab-${t}`).style.display = tab === t ? '' : 'none';
       document.getElementById(`tab-btn-${t}`).className = 'tab-btn' + (tab === t ? ' active' : '');
     }
   }
+
+  let currentCryptoMod = 'aes';
+  const CRYPTO_META = {
+    aes: { pill: 'AES-256', desc: 'Pure-Python FIPS-197 AES-256 in Counter (CTR) mode + Encrypt-then-MAC (HMAC-SHA-256).' },
+    rsa: { pill: 'RSA-2048', desc: 'Pure-Python 2048-bit RSA with Miller-Rabin primes, RFC 8017 OAEP key wrapping, and PSS signatures.' },
+    hashing: { pill: 'SHA-256', desc: 'Pure-Python SHA-256 with Avalanche Effect demo, HMAC-SHA-256, and PBKDF2 key derivation.' },
+    auth: { pill: 'AUTH', desc: 'Salted PBKDF2 password hashing (stops rainbow tables), 5-attempt lockout, and self-signed RSA-PSS certs.' },
+    key_mgmt: { pill: 'KEY STORE', desc: 'CSPRNG session secrets, domain-separated KDF, AES-256 private-key vault, and 0x00 memory wiping.' },
+  };
+  function renderCryptoDiagram(mod) {
+    const host = document.getElementById('cw-diagram');
+    if (mod === 'aes') {
+      host.innerHTML = `
+      <svg viewBox="0 0 920 205">
+        <rect class="zone-plain" x="8" y="8" width="904" height="190" rx="10"/>
+        <text x="20" y="26" class="svg-sub" font-weight="700">AES-256-CTR + ENCRYPT-THEN-MAC ARCHITECTURE (FIPS 197 + SP 800-38A)</text>
+
+        <line id="cd-e0" class="edge-line" x1="176" y1="74" x2="225" y2="74"/>
+        <line id="cd-e1" class="edge-line" x1="395" y1="74" x2="445" y2="74"/>
+        <line id="cd-e2" class="edge-line" x1="485" y1="74" x2="530" y2="74"/>
+        <line id="cd-e3" class="edge-line" x1="675" y1="74" x2="725" y2="74"/>
+        <line id="cd-e4" class="edge-line" x1="310" y1="102" x2="310" y2="148"/>
+        <line id="cd-e5" class="edge-line" x1="310" y1="148" x2="530" y2="148"/>
+        <line id="cd-e6" class="edge-line" x1="675" y1="148" x2="725" y2="148"/>
+
+        <g><rect id="cd-n0" class="node-box" x="22" y="46" width="154" height="56" rx="8"/>
+           <text x="99" y="70" text-anchor="middle" class="svg-title">MASTER KEY (32B)</text>
+           <text x="99" y="88" text-anchor="middle" class="svg-sub">Splits → K_enc, K_mac</text></g>
+
+        <g><rect id="cd-n1" class="node-box" x="225" y="46" width="170" height="56" rx="8"/>
+           <text x="310" y="70" text-anchor="middle" class="svg-title">AES-256-CTR (14 Rds)</text>
+           <text x="310" y="88" text-anchor="middle" class="svg-sub">Fresh 16B Nonce + Ctr</text></g>
+
+        <g><circle id="cd-xor" cx="465" cy="74" r="20" class="node-box"/>
+           <text x="465" y="79" text-anchor="middle" class="svg-title" style="font-size:16px">⊕</text>
+           <text x="465" y="110" text-anchor="middle" class="svg-sub">XOR Plaintext</text></g>
+
+        <g><rect id="cd-n2" class="node-box" x="530" y="46" width="145" height="56" rx="8"/>
+           <text x="602" y="70" text-anchor="middle" class="svg-title">CIPHERTEXT</text>
+           <text x="602" y="88" text-anchor="middle" class="svg-sub">Unreadable Bytes</text></g>
+
+        <g><rect id="cd-n2b" class="node-box" x="530" y="122" width="145" height="54" rx="8"/>
+           <text x="602" y="145" text-anchor="middle" class="svg-title">HMAC-SHA-256</text>
+           <text x="602" y="163" text-anchor="middle" class="svg-sub">AAD || Nonce || CT</text></g>
+
+        <g><rect id="cd-n3" class="node-box" x="725" y="46" width="172" height="130" rx="8"/>
+           <text x="811" y="86" text-anchor="middle" class="svg-title" style="fill:var(--ok)">AUTH WIRE BLOB</text>
+           <text x="811" y="108" text-anchor="middle" class="svg-sub">[16B Nonce]</text>
+           <text x="811" y="126" text-anchor="middle" class="svg-sub">[Ciphertext]</text>
+           <text x="811" y="144" text-anchor="middle" class="svg-sub">[32B MAC Tag ✓]</text></g>
+      </svg>`;
+    } else if (mod === 'rsa') {
+      host.innerHTML = `
+      <svg viewBox="0 0 920 215">
+        <rect class="zone-plain" x="8" y="8" width="904" height="94" rx="10"/>
+        <text x="20" y="25" class="svg-sub" font-weight="700">TRACK A // RSAES-OAEP SESSION KEY WRAPPING (CONFIDENTIALITY)</text>
+        <rect class="zone-enc" x="8" y="112" width="904" height="94" rx="10"/>
+        <text x="20" y="129" class="svg-sub" font-weight="700" style="fill:var(--ok)">TRACK B // RSASSA-PSS DIGITAL SIGNATURE (AUTHENTICITY &amp; INTEGRITY)</text>
+
+        <line id="cd-e0" class="edge-line" x1="175" y1="64" x2="230" y2="64"/>
+        <line id="cd-e1" class="edge-line" x1="420" y1="64" x2="475" y2="64"/>
+        <line id="cd-e2" class="edge-line" x1="655" y1="64" x2="710" y2="64"/>
+        <line id="cd-e3" class="edge-line" x1="175" y1="168" x2="230" y2="168"/>
+        <line id="cd-e4" class="edge-line" x1="420" y1="168" x2="475" y2="168"/>
+        <line id="cd-e5" class="edge-line" x1="655" y1="168" x2="710" y2="168"/>
+
+        <g><rect id="cd-n0" class="node-box" x="22" y="38" width="153" height="52" rx="8"/>
+           <text x="98" y="61" text-anchor="middle" class="svg-title">32B SECRET KEY</text>
+           <text x="98" y="78" text-anchor="middle" class="svg-sub">Random Session Key</text></g>
+        <g><rect id="cd-n1" class="node-box" x="230" y="38" width="190" height="52" rx="8"/>
+           <text x="325" y="61" text-anchor="middle" class="svg-title">OAEP WRAP (PubKey)</text>
+           <text x="325" y="78" text-anchor="middle" class="svg-sub">MGF1-SHA256 + m^e mod n</text></g>
+        <g><rect id="cd-n2" class="node-box" x="475" y="38" width="180" height="52" rx="8"/>
+           <text x="565" y="61" text-anchor="middle" class="svg-title">OAEP UNWRAP (PrivKey)</text>
+           <text x="565" y="78" text-anchor="middle" class="svg-sub">Garner CRT c^d mod n</text></g>
+        <g><rect id="cd-n2b" class="node-box" x="710" y="38" width="185" height="52" rx="8"/>
+           <text x="802" y="61" text-anchor="middle" class="svg-title" style="fill:var(--ok)">SECRET RECOVERED ✓</text>
+           <text x="802" y="78" text-anchor="middle" class="svg-sub">Exact 32B Match</text></g>
+
+        <g><rect id="cd-s0" class="node-box" x="22" y="142" width="153" height="52" rx="8"/>
+           <text x="98" y="165" text-anchor="middle" class="svg-title">MESSAGE / NONCES</text>
+           <text x="98" y="182" text-anchor="middle" class="svg-sub">SHA-256 + 32B Salt</text></g>
+        <g><rect id="cd-s1" class="node-box" x="230" y="142" width="190" height="52" rx="8"/>
+           <text x="325" y="165" text-anchor="middle" class="svg-title">PSS SIGN (PrivKey)</text>
+           <text x="325" y="182" text-anchor="middle" class="svg-sub">256-Byte Signature</text></g>
+        <g><rect id="cd-n3" class="node-box" x="475" y="142" width="180" height="52" rx="8"/>
+           <text x="565" y="165" text-anchor="middle" class="svg-title">PSS VERIFY (PubKey)</text>
+           <text x="565" y="182" text-anchor="middle" class="svg-sub">Constant-Time Check</text></g>
+        <g><rect id="cd-n3b" class="node-box" x="710" y="142" width="185" height="52" rx="8"/>
+           <text x="802" y="165" text-anchor="middle" class="svg-title" style="fill:var(--ok)">VALID ✓ / TAMPER ✕</text>
+           <text x="802" y="182" text-anchor="middle" class="svg-sub">Never Raises on Forgery</text></g>
+      </svg>`;
+    } else if (mod === 'hashing') {
+      host.innerHTML = `
+      <svg viewBox="0 0 920 132">
+        <rect class="zone-plain" x="8" y="8" width="904" height="116" rx="10"/>
+        <text x="20" y="25" class="svg-sub" font-weight="700">SHA-256 COMPRESSION, AVALANCHE EFFECT &amp; PBKDF2 PIPELINE</text>
+        <line id="cd-e0" class="edge-line" x1="185" y1="74" x2="235" y2="74"/>
+        <line id="cd-e1" class="edge-line" x1="425" y1="74" x2="475" y2="74"/>
+        <line id="cd-e2" class="edge-line" x1="665" y1="74" x2="715" y2="74"/>
+        <g><rect id="cd-n0" class="node-box" x="22" y="46" width="163" height="56" rx="8"/>
+           <text x="103" y="70" text-anchor="middle" class="svg-title">512-BIT BLOCKS</text>
+           <text x="103" y="88" text-anchor="middle" class="svg-sub">Pad + 64-Bit Length</text></g>
+        <g><rect id="cd-n1" class="node-box" x="235" y="46" width="190" height="56" rx="8"/>
+           <text x="330" y="70" text-anchor="middle" class="svg-title">64 SHA-256 ROUNDS</text>
+           <text x="330" y="88" text-anchor="middle" class="svg-sub">Ch, Maj, Σ0, Σ1 Mix</text></g>
+        <g><rect id="cd-n2" class="node-box" x="475" y="46" width="190" height="56" rx="8"/>
+           <text x="570" y="70" text-anchor="middle" class="svg-title">HMAC-SHA-256</text>
+           <text x="570" y="88" text-anchor="middle" class="svg-sub">H((K⊕opad)||H((K⊕ipad)||m))</text></g>
+        <g><rect id="cd-n3" class="node-box" x="715" y="46" width="180" height="56" rx="8"/>
+           <text x="805" y="70" text-anchor="middle" class="svg-title" style="fill:var(--ok)">PBKDF2 (1,000x)</text>
+           <text x="805" y="88" text-anchor="middle" class="svg-sub">Slow Key Stretching</text></g>
+      </svg>
+      <div class="mono" style="margin-top:10px;font-size:11.5px;display:flex;justify-content:space-between">
+        <b>LIVE 256-BIT AVALANCHE HEATMAP (Input vs. Input + "!")</b>
+        <span id="avalanche-stat" style="color:var(--accent);font-weight:700">Run walkthrough to see flipped bits!</span>
+      </div>
+      <div id="avalanche-grid" class="bit-grid">${'<div class="bit-cell"></div>'.repeat(256)}</div>`;
+    } else if (mod === 'auth') {
+      host.innerHTML = `
+      <svg viewBox="0 0 920 212">
+        <rect class="zone-plain" x="8" y="8" width="904" height="94" rx="10"/>
+        <text x="20" y="25" class="svg-sub" font-weight="700">SALTED PASSWORD HASHING (WHY IDENTICAL PASSWORDS PRODUCE DIFFERENT HASHES)</text>
+        <rect class="zone-enc" x="8" y="110" width="904" height="94" rx="10"/>
+        <text x="20" y="127" class="svg-sub" font-weight="700" style="fill:var(--ok)">SELF-SIGNED CERTIFICATE CHALLENGE + 5-ATTEMPT BRUTE-FORCE LOCKOUT</text>
+
+        <line id="cd-e0" class="edge-line" x1="168" y1="62" x2="225" y2="50"/>
+        <line id="cd-e1" class="edge-line" x1="168" y1="62" x2="225" y2="80"/>
+        <line id="cd-e2" class="edge-line" x1="455" y1="64" x2="535" y2="64"/>
+        <line id="cd-e3" class="edge-line" x1="205" y1="166" x2="265" y2="166"/>
+        <line id="cd-e4" class="edge-line" x1="475" y1="166" x2="535" y2="166"/>
+
+        <g><rect id="cd-n0" class="node-box" x="22" y="38" width="146" height="50" rx="8"/>
+           <text x="95" y="60" text-anchor="middle" class="svg-title">SAME PASSWORD</text>
+           <text x="95" y="76" text-anchor="middle" class="svg-sub">Never Stored Plain</text></g>
+        <g><rect id="cd-n1" class="node-box" x="225" y="36" width="230" height="54" rx="8"/>
+           <text x="340" y="59" text-anchor="middle" class="svg-title">+ Random Salt #1 / Salt #2</text>
+           <text x="340" y="77" text-anchor="middle" class="svg-sub">PBKDF2-HMAC-SHA256 (1,000 rds)</text></g>
+        <g><rect id="cd-n1b" class="node-box" x="535" y="36" width="360" height="54" rx="8"/>
+           <text x="715" y="59" text-anchor="middle" class="svg-title" style="fill:var(--ok)">HASH #1 ≠ HASH #2 ✓</text>
+           <text x="715" y="77" text-anchor="middle" class="svg-sub">Rainbow Tables Defeated + Constant-Time Compare</text></g>
+
+        <g><rect id="cd-n2" class="node-box" x="22" y="140" width="183" height="52" rx="8"/>
+           <text x="113" y="163" text-anchor="middle" class="svg-title">SELF-SIGNED CERT</text>
+           <text x="113" y="180" text-anchor="middle" class="svg-sub">Name + PubKey + Expiry</text></g>
+        <g><rect id="cd-n3" class="node-box" x="265" y="140" width="210" height="52" rx="8"/>
+           <text x="370" y="163" text-anchor="middle" class="svg-title">SIGNED CHALLENGE</text>
+           <text x="370" y="180" text-anchor="middle" class="svg-sub">Proves Private Key Owner</text></g>
+        <g><rect id="cd-n3b" class="node-box" x="535" y="140" width="360" height="52" rx="8"/>
+           <text x="715" y="163" text-anchor="middle" class="svg-title" style="fill:var(--err)">LOCKOUT GUARD (MAX 5 FAILS)</text>
+           <text x="715" y="180" text-anchor="middle" class="svg-sub">Dummy PBKDF2 on Unknown Users (No Timing Leak)</text></g>
+      </svg>`;
+    } else if (mod === 'key_mgmt') {
+      host.innerHTML = `
+      <svg viewBox="0 0 920 132">
+        <rect class="zone-plain" x="8" y="8" width="904" height="116" rx="10"/>
+        <text x="20" y="25" class="svg-sub" font-weight="700">KEY LIFECYCLE: GENERATION → DERIVATION → ENCRYPTED VAULT → RAM ZEROING</text>
+        <line id="cd-e0" class="edge-line" x1="185" y1="74" x2="235" y2="74"/>
+        <line id="cd-e1" class="edge-line" x1="425" y1="74" x2="475" y2="74"/>
+        <line id="cd-e2" class="edge-line" x1="665" y1="74" x2="715" y2="74"/>
+        <g><rect id="cd-n0" class="node-box" x="22" y="46" width="163" height="56" rx="8"/>
+           <text x="103" y="70" text-anchor="middle" class="svg-title">OS CSPRNG (32B)</text>
+           <text x="103" y="88" text-anchor="middle" class="svg-sub">new_session_key()</text></g>
+        <g><rect id="cd-n1" class="node-box" x="235" y="46" width="190" height="56" rx="8"/>
+           <text x="330" y="70" text-anchor="middle" class="svg-title">KDF + BOTH NONCES</text>
+           <text x="330" y="88" text-anchor="middle" class="svg-sub">enc_key ≠ mac_key</text></g>
+        <g><rect id="cd-n2" class="node-box" x="475" y="46" width="190" height="56" rx="8"/>
+           <text x="570" y="70" text-anchor="middle" class="svg-title">ENCRYPTED VAULT</text>
+           <text x="570" y="88" text-anchor="middle" class="svg-sub">PBKDF2 + AES-256 Disk</text></g>
+        <g><rect id="cd-n3" class="node-box" x="715" y="46" width="180" height="56" rx="8"/>
+           <text x="805" y="70" text-anchor="middle" class="svg-title" style="fill:var(--err)">end_session() WIPE</text>
+           <text x="805" y="88" text-anchor="middle" class="svg-sub">Zero RAM + Cancel TTL</text></g>
+      </svg>
+      <div class="mono" style="margin-top:10px;font-size:11.5px;display:flex;justify-content:space-between">
+        <b>LIVE RAM SESSION KEY BUFFER (16-BYTE PREVIEW)</b>
+        <span id="ram-stat" style="color:var(--ok);font-weight:700">Run walkthrough to watch RAM zeroing!</span>
+      </div>
+      <div id="ram-grid" class="ram-grid mono">${'<div class="ram-cell">--</div>'.repeat(16)}</div>`;
+    }
+  }
+
+  let cwDemoData = null;
+  let cwStepIdx = 0;
+
+  const STAGE_NODES = [
+    ['cd-n0', 'cd-s0'],
+    ['cd-n1', 'cd-s1', 'cd-xor', 'cd-n1b'],
+    ['cd-n2', 'cd-n2b'],
+    ['cd-n3', 'cd-n3b'],
+  ];
+
+  async function applyCryptoStep(i, r) {
+    // Turn previous 'current' card to 'lit'
+    if (i > 0) {
+      const prev = document.getElementById(`cw-s-${i - 1}`);
+      if (prev) { prev.classList.remove('current'); prev.classList.add('lit'); }
+    }
+    const card = document.getElementById(`cw-s-${i}`);
+    if (card) card.classList.add(i === r.steps.length - 1 ? 'lit' : 'current');
+
+    for (const nid of (STAGE_NODES[i] || [])) {
+      const node = document.getElementById(nid);
+      if (node) node.classList.add(i === r.steps.length - 1 ? 'authed' : 'active');
+    }
+    // Light up connecting edges smoothly
+    const edgeMap = [[0], [1, 4], [2, 5], [3, 6]];
+    for (const ei of (edgeMap[i] || [])) {
+      const edge = document.getElementById(`cd-e${ei}`);
+      if (edge) edge.classList.add('lit');
+    }
+
+    // Animated 256-bit Avalanche Heatmap wave (SHA-256)
+    if (currentCryptoMod === 'hashing' && i === 1 && r.h1_hex && r.h2_hex) {
+      const g = document.getElementById('avalanche-grid');
+      const st = document.getElementById('avalanche-stat');
+      if (g) {
+        const cells = g.querySelectorAll('.bit-cell');
+        let idx = 0;
+        for (let bi = 0; bi < 32; bi++) {
+          const b1 = parseInt(r.h1_hex.slice(bi * 2, bi * 2 + 2), 16);
+          const b2 = parseInt(r.h2_hex.slice(bi * 2, bi * 2 + 2), 16);
+          const x = b1 ^ b2;
+          for (let bit = 7; bit >= 0; bit--) {
+            const cell = cells[idx++];
+            if (cell) cell.className = 'bit-cell' + (((x >> bit) & 1) ? ' flipped' : '');
+          }
+          await new Promise(res => setTimeout(res, 14));
+        }
+      }
+      if (st) st.textContent = `${r.diff_bits} / 256 bits flipped (${r.diff_pct}%) from 1 character!`;
+    }
+
+    // Active RAM bytes appear (Key Mgmt step 0)
+    if (currentCryptoMod === 'key_mgmt' && i === 0 && r.key_bytes_hex) {
+      const rg = document.getElementById('ram-grid');
+      const rs = document.getElementById('ram-stat');
+      if (rg) rg.innerHTML = r.key_bytes_hex.map(b => `<div class="ram-cell">${b}</div>`).join('');
+      if (rs) { rs.textContent = 'KEY ACTIVE IN RAM (bytearray)'; rs.style.color = 'var(--ok)'; }
+    }
+
+    // Byte-by-byte animated RAM zeroing sweep (Key Mgmt step 3)
+    if (currentCryptoMod === 'key_mgmt' && i === 3) {
+      const rg = document.getElementById('ram-grid');
+      const rs = document.getElementById('ram-stat');
+      if (rs) { rs.textContent = 'WIPING RAM BYTE BY BYTE...'; rs.style.color = 'var(--err)'; }
+      if (rg) {
+        const cells = rg.querySelectorAll('.ram-cell');
+        for (let ci = 0; ci < cells.length; ci++) {
+          cells[ci].textContent = '00';
+          cells[ci].classList.add('wiped');
+          await new Promise(res => setTimeout(res, 45));
+        }
+      }
+      if (rs) rs.textContent = 'WIPED BY end_session() -> ALL BYTES ZEROED (0x00)';
+    }
+  }
+
+  async function advanceCryptoStep() {
+    if (!cwDemoData || cwStepIdx >= cwDemoData.steps.length) return;
+    await applyCryptoStep(cwStepIdx, cwDemoData);
+    cwStepIdx++;
+    const nextBtn = document.getElementById('cw-next-btn');
+    if (cwStepIdx >= cwDemoData.steps.length) {
+      nextBtn.style.display = 'none';
+    } else {
+      nextBtn.textContent = `Next Step (${cwStepIdx + 1}/${cwDemoData.steps.length}) →`;
+    }
+  }
+
+  function selectCryptoMod(mod) {
+    currentCryptoMod = mod;
+    cwDemoData = null;
+    cwStepIdx = 0;
+    document.getElementById('cw-next-btn').style.display = 'none';
+    for (const k of Object.keys(CRYPTO_META)) {
+      document.getElementById(`cw-btn-${k}`).className = 'crypto-pill' + (k === mod ? ' active' : '');
+    }
+    document.getElementById('cw-pill').textContent = CRYPTO_META[mod].pill;
+    document.getElementById('cw-summary').textContent = CRYPTO_META[mod].desc;
+    document.getElementById('cw-fresh-rsa').style.display = mod === 'rsa' ? '' : 'none';
+    document.getElementById('cw-steps').innerHTML = '';
+    renderCryptoDiagram(mod);
+  }
+
+  async function runCryptoDemo(freshRsa, manualStep = false) {
+    const text = document.getElementById('cw-input').value;
+    document.getElementById('cw-title').textContent = 'Running...';
+    document.getElementById('cw-next-btn').style.display = 'none';
+    renderCryptoDiagram(currentCryptoMod);
+    const box = document.getElementById('cw-steps');
+    box.innerHTML = '<div class="mono" style="color:var(--muted);font-size:12px;padding:12px">Computing...</div>';
+    const r = await api('/api/crypto_demo', { module: currentCryptoMod, text, fresh_rsa: !!freshRsa });
+    if (!r.ok) {
+      document.getElementById('cw-title').textContent = 'Error';
+      box.innerHTML = `<div class="mono" style="color:var(--err)">${escapeHtml(r.error)}</div>`;
+      return;
+    }
+    document.getElementById('cw-title').textContent = r.module;
+    box.innerHTML = r.steps.map((s, i) => `
+      <div id="cw-s-${i}" class="walk-step">
+        <div class="row" style="justify-content:space-between">
+          <b style="font-size:12.5px">${escapeHtml(s.title)}</b>
+          <span class="badge mono">${escapeHtml(s.badge)}</span>
+        </div>
+        <pre>${escapeHtml(s.detail)}</pre>
+      </div>`).join('');
+
+    cwDemoData = r;
+    cwStepIdx = 0;
+
+    if (manualStep) {
+      await advanceCryptoStep();
+      if (cwStepIdx < r.steps.length) {
+        const nextBtn = document.getElementById('cw-next-btn');
+        nextBtn.style.display = '';
+        nextBtn.textContent = `Next Step (${cwStepIdx + 1}/${r.steps.length}) →`;
+      }
+      return;
+    }
+
+    for (let i = 0; i < r.steps.length; i++) {
+      await new Promise(res => setTimeout(res, 650));
+      await applyCryptoStep(i, r);
+    }
+  }
+  renderCryptoDiagram('aes');
   async function runPipelineLab() {
     const ids = ['p-hash','p-enc','p-sign','p-ver','p-dec','p-chk'];
     ids.forEach(id => {
@@ -1728,6 +2390,14 @@ def run_web_ui(host: str = "127.0.0.1", port: int = 8080) -> None:
                         body.get("cipher", "AES-EAX"),
                         body.get("hash_algo", "SHA-256"),
                         bool(body.get("allow_weak", False)),
+                    )
+                )
+            elif self.path == "/api/crypto_demo":
+                self._send_json(
+                    controller.run_crypto_walkthrough(
+                        body.get("module", "aes"),
+                        body.get("text", "Hello CSE461!"),
+                        bool(body.get("fresh_rsa", False)),
                     )
                 )
             else:
