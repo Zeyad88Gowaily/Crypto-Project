@@ -8,7 +8,7 @@ Public API
 """
 import struct
 
-from crypto._util import to_bytes
+from ._util import to_bytes
 
 _MASK = 0xFFFFFFFF
 

@@ -11,8 +11,8 @@ Store the salt and iteration count next to every derived value.
 """
 import struct
 
-from crypto._util import to_bytes
-from crypto.hmac_sha256 import HMACSHA256
+from ._util import to_bytes
+from .hmac_sha256 import HMACSHA256
 
 _HLEN = 32                                  # HMAC-SHA256 output size
 _MAX_DKLEN = (2 ** 32 - 1) * _HLEN          # RFC 8018 limit

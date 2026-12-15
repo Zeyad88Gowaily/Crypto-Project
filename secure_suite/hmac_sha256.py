@@ -9,8 +9,8 @@ Public API
 `key` and `msg` may be bytes-like or str (str is encoded as UTF-8).
 Verify tags with hmac.compare_digest(), never with ==.
 """
-from crypto._util import to_bytes
-from crypto.sha256 import SHA256
+from ._util import to_bytes
+from .sha256 import SHA256
 
 _BLOCK = 64          # SHA-256 block size in bytes
 _IPAD = 0x36
