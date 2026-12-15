@@ -5,7 +5,7 @@ import secrets
 import types
 import unittest
 
-from secure_suite import block_cipher, hashing, stubs
+from secure_suite import block_cipher, hashing, public_key
 from secure_suite.aes_core import AESBlockCipher
 from secure_suite.aes_modes import _ctr_crypt, aes_decrypt, aes_encrypt
 from secure_suite.block_cipher import EncryptionWorker, decrypt, encrypt
@@ -174,13 +174,13 @@ class TestBlockCipherWrapperAndWorker(unittest.TestCase):
         hybrid_crypto = types.SimpleNamespace(
             digest=hashing.digest,
             verify_digest=hashing.verify_digest,
-            sign=stubs.sign,
-            verify=stubs.verify,
+            sign=public_key.sign,
+            verify=public_key.verify,
             encrypt=block_cipher.encrypt,
             decrypt=block_cipher.decrypt,
         )
         cfg = SuiteConfig()
-        priv, pub = stubs.generate_keypair("RSA")
+        priv, pub = public_key.generate_keypair("RSA")
         enc_key = secrets.token_bytes(32)
 
         sender = SendPipeline(

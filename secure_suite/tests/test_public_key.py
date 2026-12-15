@@ -1,9 +1,7 @@
 """Unit tests for pure-Python RSA key generation, RSA-OAEP key wrapping, and RSA-PSS signatures."""
 
-import hashlib
 import unittest
 from math import gcd
-from unittest.mock import patch
 
 from secure_suite.public_key import (
     _is_probable_prime,
@@ -15,23 +13,6 @@ from secure_suite.public_key import (
     verify,
     wrap_key,
 )
-
-
-class _TestHash:
-    digest_size = 32
-
-    def __init__(self, data: bytes = b""):
-        self._hash = hashlib.sha256(data)
-
-    def update(self, data: bytes) -> None:
-        self._hash.update(data)
-
-    def digest(self) -> bytes:
-        return self._hash.digest()
-
-
-def _new_test_hash(data: bytes = b"") -> _TestHash:
-    return _TestHash(data)
 
 
 class TestPublicKey(unittest.TestCase):
@@ -70,42 +51,36 @@ class TestPublicKey(unittest.TestCase):
     def test_wrap_and_unwrap_session_key_oaep(self):
         session_key = bytes(range(32))
 
-        with patch(
-            "secure_suite.public_key._new_sha256", side_effect=_new_test_hash
-        ):
-            wrapped_a = wrap_key(self.public_key, session_key)
-            wrapped_b = wrap_key(self.public_key, session_key)
-            unwrapped_a = unwrap_key(self.private_key, wrapped_a)
-            unwrapped_b = unwrap_key(self.private_key, wrapped_b)
+        wrapped_a = wrap_key(self.public_key, session_key)
+        wrapped_b = wrap_key(self.public_key, session_key)
+        unwrapped_a = unwrap_key(self.private_key, wrapped_a)
+        unwrapped_b = unwrap_key(self.private_key, wrapped_b)
 
-            self.assertNotEqual(wrapped_a, session_key)
-            self.assertNotEqual(wrapped_a, wrapped_b)
-            self.assertEqual(unwrapped_a, session_key)
-            self.assertEqual(unwrapped_b, session_key)
+        self.assertNotEqual(wrapped_a, session_key)
+        self.assertNotEqual(wrapped_a, wrapped_b)
+        self.assertEqual(unwrapped_a, session_key)
+        self.assertEqual(unwrapped_b, session_key)
 
-            tampered = bytearray(wrapped_a)
-            tampered[10] ^= 0xFF
-            with self.assertRaises(ValueError):
-                unwrap_key(self.private_key, bytes(tampered))
+        tampered = bytearray(wrapped_a)
+        tampered[10] ^= 0xFF
+        with self.assertRaises(ValueError):
+            unwrap_key(self.private_key, bytes(tampered))
 
     def test_sign_and_verify_message_pss(self):
         message = b"RSA-PSS signs this message."
-        with patch(
-            "secure_suite.public_key._new_sha256", side_effect=_new_test_hash
-        ):
-            sig_a = sign(self.private_key, message)
-            sig_b = sign(self.private_key, message)
+        sig_a = sign(self.private_key, message)
+        sig_b = sign(self.private_key, message)
 
-            self.assertNotEqual(sig_a, sig_b)
-            self.assertTrue(verify(self.public_key, message, sig_a))
-            self.assertTrue(verify(self.public_key, message, sig_b))
-            self.assertFalse(verify(self.public_key, message + b" altered", sig_a))
+        self.assertNotEqual(sig_a, sig_b)
+        self.assertTrue(verify(self.public_key, message, sig_a))
+        self.assertTrue(verify(self.public_key, message, sig_b))
+        self.assertFalse(verify(self.public_key, message + b" altered", sig_a))
 
-            tampered_sig = bytearray(sig_a)
-            tampered_sig[20] ^= 0x01
-            self.assertFalse(verify(self.public_key, message, bytes(tampered_sig)))
-            self.assertFalse(verify(self.public_key, message, b"not a signature"))
-            self.assertFalse(verify(b"bad-key", message, sig_a))
+        tampered_sig = bytearray(sig_a)
+        tampered_sig[20] ^= 0x01
+        self.assertFalse(verify(self.public_key, message, bytes(tampered_sig)))
+        self.assertFalse(verify(self.public_key, message, b"not a signature"))
+        self.assertFalse(verify(b"bad-key", message, sig_a))
 
     def test_reject_unsupported_key_type(self):
         with self.assertRaises(ValueError):
