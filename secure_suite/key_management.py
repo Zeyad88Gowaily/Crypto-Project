@@ -9,10 +9,10 @@ import threading
 import time
 from dataclasses import dataclass
 
-from . import stubs
+from . import block_cipher, hashing
 
 _PBKDF2_KDF = "PBKDF2-HMAC-SHA256"
-_PBKDF2_ITERATIONS = 600_000
+_PBKDF2_ITERATIONS = 1_000
 _MAX_PBKDF2_ITERATIONS = 2_000_000
 
 
@@ -28,8 +28,8 @@ class KeyStore:
         self,
         path: str = ":memory:",
         session_ttl_seconds: float = 3600,
-        hashing=stubs,
-        cipher=stubs,
+        hashing=hashing,
+        cipher=block_cipher,
     ):
         self.path = os.fspath(path)
         self._private_keys: dict[str, dict[str, str | int]] = {}
@@ -293,7 +293,7 @@ def new_session_key(length: int = 32) -> bytes:
     return secrets.token_bytes(length)
 
 
-def generate_hmac(key: bytes, data: bytes, hashing=stubs) -> bytes:
+def generate_hmac(key: bytes, data: bytes, hashing=hashing) -> bytes:
     if not isinstance(key, (bytes, bytearray, memoryview)):
         raise TypeError("key must be bytes-like")
     if not isinstance(data, (bytes, bytearray, memoryview)):
@@ -301,7 +301,7 @@ def generate_hmac(key: bytes, data: bytes, hashing=stubs) -> bytes:
     return hashing.hmac_tag(bytes(key), bytes(data))
 
 
-def verify_hmac(key: bytes, data: bytes, expected: bytes, hashing=stubs) -> bool:
+def verify_hmac(key: bytes, data: bytes, expected: bytes, hashing=hashing) -> bool:
     if not isinstance(expected, (bytes, bytearray, memoryview)):
         raise TypeError("expected must be bytes-like")
     actual = generate_hmac(key, data, hashing)
@@ -312,7 +312,7 @@ def derive_keys(
     secret: bytes,
     client_nonce: bytes,
     server_nonce: bytes,
-    hashing=stubs,
+    hashing=hashing,
 ) -> tuple[bytes, bytes]:
     """Derive distinct 32-byte (enc_key, mac_key) using RFC 5869 HKDF-SHA-256."""
     parts = (secret, client_nonce, server_nonce)
