@@ -12,6 +12,7 @@ import threading
 
 # INTEGRATION: Swap `stubs` for real crypto modules (block_cipher, public_key, hashing)
 from . import stubs
+from .block_cipher import EncryptionWorker
 from .config import SuiteConfig
 
 
@@ -30,7 +31,13 @@ class SendPipeline:
 
         self._workers = [
             threading.Thread(target=self._hash_worker, daemon=True),
-            threading.Thread(target=self._encrypt_worker, daemon=True),
+            EncryptionWorker(
+                self._q_hashed,
+                self._q_encrypted,
+                key=self.keys["enc_key"],
+                cipher=self.config.cipher,
+                encrypt_fn=self.crypto.encrypt,
+            ),
             threading.Thread(target=self._sign_worker, daemon=True),
         ]
         for w in self._workers:
@@ -76,26 +83,6 @@ class SendPipeline:
                 self._q_hashed.put(packed)
             except Exception as err:
                 self._q_hashed.put(err)
-
-    def _encrypt_worker(self) -> None:
-        while True:
-            item = self._q_hashed.get()
-            if item is None:
-                self._q_encrypted.put(None)
-                return
-            if isinstance(item, Exception):
-                self._q_encrypted.put(item)
-                continue
-            try:
-                # INTEGRATION: stubs.encrypt -> block_cipher.encrypt
-                blob = self.crypto.encrypt(
-                    self.keys["enc_key"],
-                    item,
-                    cipher=self.config.cipher,
-                )
-                self._q_encrypted.put(blob)
-            except Exception as err:
-                self._q_encrypted.put(err)
 
     def _sign_worker(self) -> None:
         while True:
