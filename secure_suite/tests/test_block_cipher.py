@@ -170,6 +170,29 @@ class TestBlockCipherWrapperAndWorker(unittest.TestCase):
         for expected_msg, blob in zip(messages, blobs):
             self.assertEqual(decrypt(key, blob), expected_msg)
 
+    def test_encryption_worker_with_aad_tuple(self):
+        key = secrets.token_bytes(32)
+        in_q = queue.Queue()
+        out_q = queue.Queue()
+
+        worker = EncryptionWorker(in_q, out_q, key=key)
+        worker.start()
+
+        aad = b"meta:seq=1"
+        msg = b"Authenticated payload"
+        in_q.put((msg, aad))
+        in_q.put(None)
+
+        in_q.join()
+        worker.join(timeout=2.0)
+        self.assertFalse(worker.is_alive())
+
+        blob = out_q.get(timeout=1.0)
+        self.assertIsNone(out_q.get(timeout=1.0))
+        self.assertEqual(decrypt(key, blob, aad=aad), msg)
+        with self.assertRaises(ValueError):
+            decrypt(key, blob, aad=b"meta:seq=2")
+
     def test_pipeline_integration_with_real_block_cipher(self):
         hybrid_crypto = types.SimpleNamespace(
             digest=hashing.digest,

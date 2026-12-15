@@ -11,6 +11,7 @@ import time
 import unittest
 
 from secure_suite import crypto_provider as crypto
+from secure_suite.block_cipher import EncryptionWorker
 from secure_suite.framing import (
     HEADER_FORMAT,
     MAX_FRAME_SIZE,
@@ -181,6 +182,28 @@ class TestSecureChat(unittest.TestCase):
         self.assertIsNone(alice.enc_key)
         with self.assertRaises(ProtocolError):
             alice.send("Hello after disconnect!", to="bob")
+
+    def test_chat_client_uses_and_stops_encryption_worker(self):
+        alice = ChatClient("127.0.0.1", self.server.port, self.server.fingerprint, crypto=crypto)
+        bob = ChatClient("127.0.0.1", self.server.port, self.server.fingerprint, crypto=crypto)
+        worker = None
+        try:
+            self.assertTrue(alice.connect("alice", "alice_pass"))
+            self.assertTrue(bob.connect("bob", "bob_pass"))
+
+            worker = alice._enc_worker
+            self.assertIsInstance(worker, EncryptionWorker)
+            self.assertTrue(worker.is_alive())
+
+            alice.send("Message via EncryptionWorker", to="bob")
+            self.assertEqual(bob.receive(), "alice: Message via EncryptionWorker")
+        finally:
+            alice.close()
+            bob.close()
+
+        self.assertIsNone(alice._enc_worker)
+        self.assertIsNotNone(worker)
+        self.assertFalse(worker.is_alive())
 
 
 if __name__ == "__main__":

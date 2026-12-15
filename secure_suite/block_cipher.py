@@ -105,7 +105,13 @@ class EncryptionWorker(threading.Thread):
                 if isinstance(item, Exception):
                     self.ciphertext_queue.put(item)
                     continue
-                if self._encrypt_fn is not None:
+                if isinstance(item, tuple) and len(item) == 2:
+                    data, aad = item
+                    if self._encrypt_fn is not None:
+                        blob = self._encrypt_fn(self.key, data, aad=aad, cipher=self.cipher)
+                    else:
+                        blob = encrypt(self.key, data, aad=aad, cipher=self.cipher)
+                elif self._encrypt_fn is not None:
                     blob = self._encrypt_fn(self.key, item, cipher=self.cipher)
                 else:
                     blob = encrypt(self.key, item, cipher=self.cipher)

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import json, socket, os, struct, threading, time, uuid 
+import json, queue, socket, os, struct, threading, time, uuid 
 from . import crypto_provider
+from .block_cipher import EncryptionWorker
 from .framing import MessageType, send_frame, receive_frame
 from .fsm import ConnectionFSM, ProtocolError, HelloState, AwaitAuthState, AuthenticatedState, AuthenticatingState   
 
@@ -10,18 +11,47 @@ from .fsm import ConnectionFSM, ProtocolError, HelloState, AwaitAuthState, Authe
 def pack_header_metadata(msg_type: MessageType, seq: int) -> bytes:
     return struct.pack("!BI", msg_type.value, seq)
 
-def send_packet(sock: socket.socket,fsm: ConnectionFSM,crypto,enc_key: bytes | None,msg_type: MessageType,payload: bytes,lock: threading.Lock | None = None,) -> None:
-    seq = fsm.next_tx_seq()
-    if fsm.is_encrypted():
-        if enc_key is None:
-            raise ValueError("Encryption key is required in encrypted state.")
-        # INTEGRATION: stubs.encrypt -> block_cipher.encrypt
-        payload = crypto.encrypt(enc_key, payload, aad=pack_header_metadata(msg_type, seq))
+def _stop_enc_worker(worker: EncryptionWorker | None) -> None:
+    if worker is not None and worker.is_alive():
+        worker.plaintext_queue.put(None)
+        worker.join(timeout=2.0)
+
+
+def send_packet(
+    sock: socket.socket,
+    fsm: ConnectionFSM,
+    crypto,
+    enc_key: bytes | None,
+    msg_type: MessageType,
+    payload: bytes,
+    lock: threading.Lock | None = None,
+    enc_worker: EncryptionWorker | None = None,
+) -> None:
+    def _do_send() -> None:
+        nonlocal payload
+        seq = fsm.next_tx_seq()
+        if fsm.is_encrypted():
+            if enc_key is None:
+                raise ValueError("Encryption key is required in encrypted state.")
+            aad = pack_header_metadata(msg_type, seq)
+            if enc_worker is not None:
+                if not enc_worker.is_alive():
+                    raise ConnectionError("Encryption worker is stopped.")
+                enc_worker.plaintext_queue.put((payload, aad))
+                result = enc_worker.ciphertext_queue.get()
+                if isinstance(result, Exception):
+                    raise result
+                payload = result
+            else:
+                # INTEGRATION: stubs.encrypt -> block_cipher.encrypt
+                payload = crypto.encrypt(enc_key, payload, aad=aad)
+        send_frame(sock, msg_type, seq, payload)
+
     if lock is not None:
         with lock:
-            send_frame(sock, msg_type, seq, payload)
+            _do_send()
     else:
-        send_frame(sock, msg_type, seq, payload)
+        _do_send()
 
 
 def receive_packet(sock: socket.socket,fsm: ConnectionFSM,crypto,enc_key: bytes | None,) -> tuple[MessageType, bytes]:
@@ -48,6 +78,7 @@ class ClientSession:
     enc_key: bytes | None = None
     mac_key: bytes | None = None
     send_lock: threading.Lock = field(default_factory=threading.Lock)
+    enc_worker: EncryptionWorker | None = None
 
 class ChatServer:
     def __init__(self, host: str = "127.0.0.1", port: int = 0, crypto=crypto_provider):
@@ -133,6 +164,13 @@ class ChatServer:
             secret = self.crypto.unwrap_key(self.private_key, payload)
             # INTEGRATION: stubs.derive_keys -> key_management.derive_keys
             session.enc_key, session.mac_key = self.crypto.derive_keys(secret, client_nonce, server_nonce)
+            session.enc_worker = EncryptionWorker(
+                queue.Queue(),
+                queue.Queue(),
+                key=session.enc_key,
+                encrypt_fn=self.crypto.encrypt,
+            )
+            session.enc_worker.start()
             # INTEGRATION: stubs.KeyStore.add_session_key -> key_management.KeyStore.add_session_key
             self.keystore.add_session_key(session.session_id, session.enc_key)
 
@@ -148,13 +186,13 @@ class ChatServer:
                 # INTEGRATION: stubs.login -> auth.login
                 if self.crypto.login(username, password):
                     session.username = username
-                    send_packet(conn, session.fsm, self.crypto, session.enc_key, MessageType.AUTH_OK, b"", lock=session.send_lock)
+                    send_packet(conn, session.fsm, self.crypto, session.enc_key, MessageType.AUTH_OK, b"", lock=session.send_lock, enc_worker=session.enc_worker)
                     session.fsm.transition_to(AuthenticatedState())
                     with self._clients_lock:
                         self._clients[username] = session
                 else:
                     session.fsm.failed_auth_attempts += 1
-                    send_packet(conn, session.fsm, self.crypto, session.enc_key, MessageType.AUTH_DENIED, b"Invalid credentials", lock=session.send_lock)
+                    send_packet(conn, session.fsm, self.crypto, session.enc_key, MessageType.AUTH_DENIED, b"Invalid credentials", lock=session.send_lock, enc_worker=session.enc_worker)
                     if session.fsm.failed_auth_attempts >= self.crypto.MAX_FAILED_LOGINS:
                         session.fsm.close("Too many failed login attempts")
                         return
@@ -178,7 +216,7 @@ class ChatServer:
                             t = self._clients.get(target_name)
                             targets = [t] if t is not None else []
                     for t in targets:
-                        send_packet(t.sock, t.fsm, self.crypto, t.enc_key, MessageType.MSG_CHAT, out_bytes, lock=t.send_lock)
+                        send_packet(t.sock, t.fsm, self.crypto, t.enc_key, MessageType.MSG_CHAT, out_bytes, lock=t.send_lock, enc_worker=t.enc_worker)
 
                 elif msg_type == MessageType.MSG_METADATA:
                     meta = json.loads(payload.decode("utf-8"))
@@ -190,7 +228,7 @@ class ChatServer:
                         self._file_routes[file_id] = (session.username, target_name)
                         target = self._clients.get(target_name)
                     if target is not None:
-                        send_packet(target.sock, target.fsm, self.crypto, target.enc_key, MessageType.MSG_METADATA, out_bytes, lock=target.send_lock)
+                        send_packet(target.sock, target.fsm, self.crypto, target.enc_key, MessageType.MSG_METADATA, out_bytes, lock=target.send_lock, enc_worker=target.enc_worker)
 
                 elif msg_type == MessageType.MSG_CHUNK:
                     file_id = payload[:36].decode("ascii")
@@ -198,7 +236,7 @@ class ChatServer:
                         route = self._file_routes.get(file_id)
                         target = self._clients.get(route[1]) if route else None
                     if target is not None:
-                        send_packet(target.sock, target.fsm, self.crypto, target.enc_key, MessageType.MSG_CHUNK, payload, lock=target.send_lock)
+                        send_packet(target.sock, target.fsm, self.crypto, target.enc_key, MessageType.MSG_CHUNK, payload, lock=target.send_lock, enc_worker=target.enc_worker)
 
                 elif msg_type == MessageType.MSG_END:
                     data = json.loads(payload.decode("utf-8"))
@@ -207,7 +245,7 @@ class ChatServer:
                         route = self._file_routes.get(file_id)
                         target = self._clients.get(route[1]) if route else None
                     if target is not None:
-                        send_packet(target.sock, target.fsm, self.crypto, target.enc_key, MessageType.MSG_END, payload, lock=target.send_lock)
+                        send_packet(target.sock, target.fsm, self.crypto, target.enc_key, MessageType.MSG_END, payload, lock=target.send_lock, enc_worker=target.enc_worker)
 
                 elif msg_type == MessageType.MSG_ACK:
                     data = json.loads(payload.decode("utf-8"))
@@ -216,7 +254,7 @@ class ChatServer:
                         route = self._file_routes.pop(file_id, None)
                         sender = self._clients.get(route[0]) if route else None
                     if sender is not None:
-                        send_packet(sender.sock, sender.fsm, self.crypto, sender.enc_key, MessageType.MSG_ACK, payload, lock=sender.send_lock)
+                        send_packet(sender.sock, sender.fsm, self.crypto, sender.enc_key, MessageType.MSG_ACK, payload, lock=sender.send_lock, enc_worker=sender.enc_worker)
 
         except (ConnectionError, ProtocolError, ValueError, OSError, KeyError):
             pass
@@ -225,6 +263,9 @@ class ChatServer:
                 with self._clients_lock:
                     if self._clients.get(session.username) is session:
                         self._clients.pop(session.username, None)
+            with session.send_lock:
+                _stop_enc_worker(session.enc_worker)
+                session.enc_worker = None
             # INTEGRATION: stubs.KeyStore.end_session -> key_management.KeyStore.end_session
             self.keystore.end_session(session.session_id)
             session.enc_key = None
@@ -252,6 +293,7 @@ class ChatClient:
         self.mac_key: bytes | None = None
         self._sock: socket.socket | None = None
         self._send_lock = threading.Lock()
+        self._enc_worker: EncryptionWorker | None = None
         self._incoming_files: dict[str, dict] = {}
 
     def connect(self, username: str, password: str) -> bool:
@@ -293,13 +335,20 @@ class ChatClient:
 
             # INTEGRATION: stubs.derive_keys -> key_management.derive_keys
             self.enc_key, self.mac_key = self.crypto.derive_keys(secret, client_nonce, server_nonce)
+            self._enc_worker = EncryptionWorker(
+                queue.Queue(),
+                queue.Queue(),
+                key=self.enc_key,
+                encrypt_fn=self.crypto.encrypt,
+            )
+            self._enc_worker.start()
             # INTEGRATION: stubs.KeyStore.add_session_key -> key_management.KeyStore.add_session_key
             self.keystore.add_session_key(self.session_id, self.enc_key)
             self.fsm.transition_to(AwaitAuthState())
 
             # 4. Send encrypted credentials
             auth_payload = json.dumps({"username": username, "password": password}).encode("utf-8")
-            send_packet(self._sock, self.fsm, self.crypto, self.enc_key, MessageType.AUTH_REQUEST, auth_payload, lock=self._send_lock)
+            send_packet(self._sock, self.fsm, self.crypto, self.enc_key, MessageType.AUTH_REQUEST, auth_payload, lock=self._send_lock, enc_worker=self._enc_worker)
             self.fsm.transition_to(AuthenticatingState())
 
             # 5. Receive AUTH_OK or AUTH_DENIED
@@ -317,7 +366,7 @@ class ChatClient:
         if not self.fsm.is_authenticated() or self._sock is None:
             raise ProtocolError("Client is not authenticated.")
         payload = json.dumps({"to": to, "text": message}).encode("utf-8")
-        send_packet(self._sock, self.fsm, self.crypto, self.enc_key, MessageType.MSG_CHAT, payload, lock=self._send_lock)
+        send_packet(self._sock, self.fsm, self.crypto, self.enc_key, MessageType.MSG_CHAT, payload, lock=self._send_lock, enc_worker=self._enc_worker)
 
     def send_file(self, filepath: str, to: str, chunk_size: int = 32768) -> str:
         if not self.fsm.is_authenticated() or self._sock is None:
@@ -339,16 +388,16 @@ class ChatClient:
             "total_chunks": total_chunks,
             "sha256": sha256_hex,
         }).encode("utf-8")
-        send_packet(self._sock, self.fsm, self.crypto, self.enc_key, MessageType.MSG_METADATA, meta, lock=self._send_lock)
+        send_packet(self._sock, self.fsm, self.crypto, self.enc_key, MessageType.MSG_METADATA, meta, lock=self._send_lock, enc_worker=self._enc_worker)
 
         file_id_bytes = file_id.encode("ascii")
         for idx in range(total_chunks):
             chunk = data[idx * chunk_size : (idx + 1) * chunk_size]
             chunk_payload = file_id_bytes + struct.pack("!I", idx) + chunk
-            send_packet(self._sock, self.fsm, self.crypto, self.enc_key, MessageType.MSG_CHUNK, chunk_payload, lock=self._send_lock)
+            send_packet(self._sock, self.fsm, self.crypto, self.enc_key, MessageType.MSG_CHUNK, chunk_payload, lock=self._send_lock, enc_worker=self._enc_worker)
 
         end_payload = json.dumps({"file_id": file_id}).encode("utf-8")
-        send_packet(self._sock, self.fsm, self.crypto, self.enc_key, MessageType.MSG_END, end_payload, lock=self._send_lock)
+        send_packet(self._sock, self.fsm, self.crypto, self.enc_key, MessageType.MSG_END, end_payload, lock=self._send_lock, enc_worker=self._enc_worker)
         return file_id
 
     def receive(self) -> str:
@@ -392,7 +441,7 @@ class ChatClient:
             # INTEGRATION: stubs.verify_digest -> hashing.verify_digest
             ok = self.crypto.verify_digest(assembled, expected_hash)
             ack_payload = json.dumps({"file_id": file_id, "ok": ok}).encode("utf-8")
-            send_packet(self._sock, self.fsm, self.crypto, self.enc_key, MessageType.MSG_ACK, ack_payload, lock=self._send_lock)
+            send_packet(self._sock, self.fsm, self.crypto, self.enc_key, MessageType.MSG_ACK, ack_payload, lock=self._send_lock, enc_worker=self._enc_worker)
 
             if not ok:
                 raise ValueError(f"File integrity check failed for {meta['filename']}")
@@ -412,9 +461,12 @@ class ChatClient:
     def close(self) -> None:
         if self._sock is not None and not self.fsm.is_closed():
             try:
-                send_packet(self._sock, self.fsm, self.crypto, self.enc_key, MessageType.MSG_CLOSE, b"", lock=self._send_lock)
-            except OSError:
+                send_packet(self._sock, self.fsm, self.crypto, self.enc_key, MessageType.MSG_CLOSE, b"", lock=self._send_lock, enc_worker=self._enc_worker)
+            except (OSError, ConnectionError):
                 pass
+        with self._send_lock:
+            _stop_enc_worker(self._enc_worker)
+            self._enc_worker = None
         self.fsm.close("Client closed")
         # INTEGRATION: stubs.KeyStore.end_session -> key_management.KeyStore.end_session
         self.keystore.end_session(self.session_id)
