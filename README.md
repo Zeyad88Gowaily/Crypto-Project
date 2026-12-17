@@ -2,7 +2,7 @@
 
 CSE461 Cryptography and Security, Fall 2026. A pure-Python multi-client secure chat and file-transfer system over TCP (loopback & LAN) built from scratch—featuring custom AES-256, RSA-2048, SHA-256/HMAC/PBKDF2, salted authentication, encrypted key storage, a 7-state handshake FSM, queue-based worker pipelines, CLI, multi-device LAN chat, and an interactive web dashboard.
 
-**Status:** Complete & fully integrated on `main` (**99 unit & integration tests passing** across all pure-Python cryptography and networking modules).
+**Status:** Complete & fully integrated on `main` (**101 unit & integration tests passing** across all pure-Python cryptography and networking modules).
 
 ## Architecture & Modules
 
@@ -32,7 +32,7 @@ CSE461 Cryptography and Security, Fall 2026. A pure-Python multi-client secure c
 ## Setup & Run
 
 ```powershell
-# Run the full test suite (99 tests across all modules)
+# Run the full test suite (101 tests across all modules)
 python -m unittest discover -s secure_suite/tests -t . -v
 
 # Run the 1-command automatic CLI demo
