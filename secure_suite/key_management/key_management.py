@@ -9,7 +9,7 @@ import threading
 import time
 from dataclasses import dataclass
 
-from . import block_cipher, hashing
+from .. import block_cipher, hashing
 
 _PBKDF2_KDF = "PBKDF2-HMAC-SHA256"
 _PBKDF2_ITERATIONS = 1_000

@@ -9,7 +9,7 @@ import threading
 import time
 
 from . import crypto_provider as crypto
-from .secure_chat import ChatClient, ChatServer
+from .network.secure_chat import ChatClient, ChatServer
 
 
 def _wait_for_port(server: ChatServer, timeout: float = 2.0) -> int:

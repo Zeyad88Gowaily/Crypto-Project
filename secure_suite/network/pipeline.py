@@ -6,9 +6,9 @@ import json
 import queue
 import threading
 
-from . import crypto_provider
-from .block_cipher import EncryptionWorker
-from .config import SuiteConfig
+from .. import crypto_provider
+from ..block_cipher import EncryptionWorker
+from ..config import SuiteConfig
 
 
 class SendPipeline:

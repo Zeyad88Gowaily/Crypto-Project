@@ -12,15 +12,15 @@ import unittest
 
 from secure_suite import crypto_provider as crypto
 from secure_suite.block_cipher import EncryptionWorker
-from secure_suite.framing import (
+from secure_suite.network.framing import (
     HEADER_FORMAT,
     MAX_FRAME_SIZE,
     MessageType,
     receive_frame,
     send_frame,
 )
-from secure_suite.fsm import ConnectionFSM, ProtocolError
-from secure_suite.secure_chat import ChatClient, ChatServer
+from secure_suite.network.fsm import ConnectionFSM, ProtocolError
+from secure_suite.network.secure_chat import ChatClient, ChatServer
 
 
 class TestFraming(unittest.TestCase):

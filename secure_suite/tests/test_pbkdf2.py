@@ -6,7 +6,7 @@ import unittest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
-from secure_suite.pbkdf2 import pbkdf2_hmac_sha256  # noqa: E402
+from secure_suite.hashing.pbkdf2 import pbkdf2_hmac_sha256  # noqa: E402
 
 
 def oracle(p, s, c, n):

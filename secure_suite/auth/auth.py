@@ -8,7 +8,7 @@ import secrets
 import time
 from typing import Callable
 
-from . import hashing, public_key
+from .. import hashing, public_key
 
 MAX_FAILED_LOGINS = 5
 

@@ -6,11 +6,11 @@ import types
 import unittest
 
 from secure_suite import block_cipher, hashing, public_key
-from secure_suite.aes_core import AESBlockCipher
-from secure_suite.aes_modes import _ctr_crypt, aes_decrypt, aes_encrypt
+from secure_suite.block_cipher.aes_core import AESBlockCipher
+from secure_suite.block_cipher.aes_modes import _ctr_crypt, aes_decrypt, aes_encrypt
 from secure_suite.block_cipher import EncryptionWorker, decrypt, encrypt
 from secure_suite.config import SuiteConfig
-from secure_suite.pipeline import ReceivePipeline, SendPipeline
+from secure_suite.network.pipeline import ReceivePipeline, SendPipeline
 
 
 class TestAES256Core(unittest.TestCase):

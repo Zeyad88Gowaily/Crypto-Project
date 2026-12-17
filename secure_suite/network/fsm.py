@@ -1,7 +1,7 @@
 from __future__ import annotations
 from abc import ABC, abstractmethod
 from .framing import MessageType
-from .config import MAX_FAILED_LOGINS # Max is 5
+from ..config import MAX_FAILED_LOGINS # Max is 5
 
 
 class ProtocolError(Exception):

@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json, queue, socket, os, struct, threading, time, uuid 
-from . import crypto_provider
-from .block_cipher import EncryptionWorker
+from .. import crypto_provider
+from ..block_cipher import EncryptionWorker
 from .framing import MessageType, send_frame, receive_frame
 from .fsm import ConnectionFSM, ProtocolError, HelloState, AwaitAuthState, AuthenticatedState, AuthenticatingState   
 

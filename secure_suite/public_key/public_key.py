@@ -19,7 +19,7 @@ _PSS_SALT_LEN = 32
 
 
 def _new_sha256(data: bytes = b""):
-    from .sha256 import SHA256
+    from ..hashing.sha256 import SHA256
 
     return SHA256(data)
 

@@ -9,21 +9,18 @@ CSE461 Cryptography and Security, Fall 2026. A pure-Python multi-client secure c
 ### Cryptography & Security (Pure Python)
 | File | Purpose | Status |
 | --- | --- | --- |
-| `block_cipher.py`, `aes_core.py`, `aes_modes.py` | Pure-Python AES-256 (FIPS 197) in CTR mode (NIST SP 800-38A) + Encrypt-then-MAC (`HMAC-SHA-256`), `EncryptionWorker` | Done |
-| `public_key.py` | Pure-Python RSA-2048 (Miller-Rabin), RFC 8017 RSAES-OAEP key wrapping, RSASSA-PSS signatures | Done |
-| `hashing.py`, `sha256.py`, `hmac_sha256.py`, `pbkdf2.py`, `_util.py` | Pure-Python SHA-256, HMAC-SHA-256, PBKDF2-HMAC-SHA-256, constant-time `verify_digest()` | Done |
-| `key_management.py` | PBKDF2 + AES-256 encrypted private-key vault, CSPRNG session keys, HKDF derivation, TTL expiration/rotation, and RAM zeroing (`end_session()`) | Done |
-| `auth.py` | Salted PBKDF2 password hashing, 5-attempt brute-force lockout, timing-attack mitigation, self-signed RSA-PSS certificates | Done |
+| `block_cipher/` (`block_cipher.py`, `aes_core.py`, `aes_modes.py`) | Pure-Python AES-256 (FIPS 197) in CTR mode (NIST SP 800-38A) + Encrypt-then-MAC (`HMAC-SHA-256`), `EncryptionWorker` | Done |
+| `public_key/` (`public_key.py`) | Pure-Python RSA-2048 (Miller-Rabin), RFC 8017 RSAES-OAEP key wrapping, RSASSA-PSS signatures | Done |
+| `hashing/` (`hashing.py`, `sha256.py`, `hmac_sha256.py`, `pbkdf2.py`, `_util.py`) | Pure-Python SHA-256, HMAC-SHA-256, PBKDF2-HMAC-SHA-256, constant-time `verify_digest()` | Done |
+| `key_management/` (`key_management.py`) | PBKDF2 + AES-256 encrypted private-key vault, CSPRNG session keys, HKDF derivation, TTL expiration/rotation, and RAM zeroing (`end_session()`) | Done |
+| `auth/` (`auth.py`) | Salted PBKDF2 password hashing, 5-attempt brute-force lockout, timing-attack mitigation, self-signed RSA-PSS certificates | Done |
 | `config.py` | Algorithm selection, defaults, `validate()`, and weak-crypto (`DES`/`MD5`) opt-in warning (`FR16`) | Done |
 | `crypto_provider.py` | Unified real-crypto provider wiring all 5 pure-Python modules into the networking layer | Done |
 
 ### Networking, Integration & UI
 | File | Purpose | Status |
 | --- | --- | --- |
-| `framing.py` | Length-prefixed binary TCP framing (`[4B len][1B type][4B seq][payload]`, 1 MB safety cap) | Done |
-| `fsm.py` | 7-state OOP State Pattern handshake & replay/out-of-order protection FSM | Done |
-| `secure_chat.py` | Multi-client TCP `ChatServer` & `ChatClient` (5-message handshake, pinned fingerprint check, encrypted chat & chunked SHA-256 file transfer) | Done |
-| `pipeline.py` | Threaded `SendPipeline` (`hash -> encrypt -> sign`) & `ReceivePipeline` (`verify -> decrypt -> check hash`) with `None` sentinel shutdown | Done |
+| `network/` (`framing.py`, `fsm.py`, `secure_chat.py`, `pipeline.py`) | Length-prefixed TCP framing, 7-state anti-replay FSM, multi-client `ChatServer`/`ChatClient`, and `SendPipeline`/`ReceivePipeline` | Done |
 | `main.py` | Interactive CLI menu (`/msg`, `/all`, `/sendfile`, `/quit`) and `--demo` walkthrough | Done |
 | `web_ui.py` | 6-tab live web dashboard (`Chat & Handshake`, animated `Crypto Modules` walkthroughs, `Security Tests`, `Worker Pipeline`, `Packet Sniffer`, and `Remote Device` `/remote` phone/LAN support) | Done |
 | `lan_chat.py` | Standalone multi-device LAN server & remote TCP client for 2 laptops or laptop + phone demos | Done |

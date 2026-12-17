@@ -5,7 +5,7 @@ import unittest
 
 from secure_suite import crypto_provider as crypto
 from secure_suite.config import SuiteConfig
-from secure_suite.pipeline import ReceivePipeline, SendPipeline
+from secure_suite.network.pipeline import ReceivePipeline, SendPipeline
 
 
 class TestPipeline(unittest.TestCase):

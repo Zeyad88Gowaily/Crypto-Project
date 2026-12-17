@@ -6,7 +6,7 @@ import unittest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
-from secure_suite.sha256 import SHA256, sha256  # noqa: E402
+from secure_suite.hashing.sha256 import SHA256, sha256  # noqa: E402
 
 
 class KnownAnswers(unittest.TestCase):

@@ -19,7 +19,7 @@ import uuid
 import webbrowser
 
 from . import crypto_provider as crypto
-from .secure_chat import ChatClient, ChatServer
+from .network.secure_chat import ChatClient, ChatServer
 
 
 def _get_lan_ip() -> str:

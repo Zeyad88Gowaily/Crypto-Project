@@ -4,7 +4,7 @@ import hmac
 import secrets
 import threading
 
-from . import hashing
+from .. import hashing
 from .aes_core import AESBlockCipher, BLOCK_SIZE, KEY_SIZE
 from .aes_modes import NONCE_SIZE, aes_decrypt, aes_encrypt
 

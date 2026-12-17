@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
-from secure_suite.hmac_sha256 import HMACSHA256, hmac_sha256  # noqa: E402
+from secure_suite.hashing.hmac_sha256 import HMACSHA256, hmac_sha256  # noqa: E402
 
 # RFC 4231 test cases for HMAC-SHA-256: (key, data, expected hex)
 RFC4231 = {

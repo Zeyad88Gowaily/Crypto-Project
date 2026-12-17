@@ -17,10 +17,10 @@ import webbrowser
 
 from . import crypto_provider as crypto
 from .config import SuiteConfig
-from .framing import MessageType, construct_frame
-from .fsm import ConnectionFSM, ProtocolError
-from .pipeline import ReceivePipeline, SendPipeline
-from .secure_chat import ChatClient, ChatServer, pack_header_metadata
+from .network.framing import MessageType, construct_frame
+from .network.fsm import ConnectionFSM, ProtocolError
+from .network.pipeline import ReceivePipeline, SendPipeline
+from .network.secure_chat import ChatClient, ChatServer, pack_header_metadata
 
 
 def _get_lan_ip() -> str:
